@@ -232,7 +232,9 @@ async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, 
     for response in responses:
         await record_usage(response)
     for call in result.tool_calls:
-        log.info("tool: %s", call)
+        # Log only the tool name and whether it failed: arguments and results hold personal notes.
+        name = call.split("(", 1)[0]
+        log.info("tool: %s%s", name, " (error)" if ") -> ERROR " in call else "")
     result.text = text
     result.notes = tool_ctx.notes
     return result

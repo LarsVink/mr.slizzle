@@ -116,3 +116,34 @@ async def test_home_and_privacy_pages_are_public():
     assert b"/privacy" in home.body
     page = await privacy()
     assert b"Limited Use" in page.body and b"/forget everything" in page.body
+
+
+async def test_telegram_call_retries_when_connection_fails(monkeypatch):
+    import httpx
+    import pytest
+
+    from app import telegram_api
+
+    monkeypatch.setattr(telegram_api, "RETRY_DELAYS", (0, 0))
+    attempts = []
+
+    async def flaky_post(self, url, json=None):
+        attempts.append(url)
+        if len(attempts) < 3:
+            raise httpx.ConnectError("boom")
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", flaky_post)
+    assert await telegram_api.call("sendMessage", chat_id=1, text="hi") == {"message_id": 1}
+    assert len(attempts) == 3
+
+    attempts.clear()
+
+    async def dead_post(self, url, json=None):
+        attempts.append(url)
+        raise httpx.ConnectError("boom")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", dead_post)
+    with pytest.raises(RuntimeError) as err:
+        await telegram_api.call("sendMessage", chat_id=1, text="hi")
+    assert len(attempts) == 3 and "api.telegram.org" not in str(err.value)

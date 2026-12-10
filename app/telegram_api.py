@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -17,10 +18,23 @@ def _url(method: str) -> str:
     return f"https://api.telegram.org/bot{config.telegram_bot_token}/{method}"
 
 
+RETRY_DELAYS = (1, 3, 8)  # seconds between attempts when Telegram can't be reached
+
+
 async def call(method: str, **params) -> dict:
-    async with httpx.AsyncClient(timeout=60) as client:
-        response = await client.post(_url(method), json=params)
-        data = response.json()
+    # Retry only when the connection never got through, so a message is never sent twice.
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post(_url(method), json=params)
+            break
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if attempt == len(RETRY_DELAYS):
+                # Raise without the request URL, which contains the bot token.
+                raise RuntimeError(f"Telegram {method} failed: could not connect") from None
+            log.warning("Telegram %s: could not connect (%s), retrying", method, type(exc).__name__)
+            await asyncio.sleep(RETRY_DELAYS[attempt])
+    data = response.json()
     if not data.get("ok"):
         raise RuntimeError(f"Telegram {method} failed: {data.get('description')}")
     return data["result"]
