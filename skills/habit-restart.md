@@ -18,7 +18,7 @@ Not a perfect streak. The aim is that each gap between dropping a habit and rest
 3. Find the obstacle: what changed? (schedule, energy, illness, the cue disappeared, it got boring, it was too big).
 4. Shrink it to the smallest version that still counts (two minutes of stretching, one push-up, shoes on and out the door).
 5. Re-anchor it to a cue that exists now (after coffee, after brushing teeth).
-6. Pick the next concrete moment yourself, from their usual cue and rhythm, and set a commitment or reminder without announcing it. They can move it.
+6. Pick the next concrete moment yourself, from their usual cue and rhythm, and set a commitment or reminder. Say you'll remind them, but not when. They can move it.
 7. When they do it, log it with log_habit. The result compares this gap with the last one: if it's shorter, celebrate that specifically. "Last time it took 3 weeks to restart, this time 9 days. That's the progress."
 8. If they don't want it right now, offer the choice: pause it with a date to revisit, or retire it. Only they decide (set_habit_state with user_decided=true).
 
