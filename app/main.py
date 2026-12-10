@@ -56,9 +56,75 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
-@app.get("/")
+_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>body{{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#222}}
+h1{{font-size:1.6rem}}h2{{font-size:1.15rem;margin-top:1.6rem}}a{{color:#1a5fb4}}</style>
+</head><body>{body}</body></html>"""
+
+_HOME = """
+<h1>MrSlizzle</h1>
+<p>MrSlizzle is a personal ADHD coach that lives in Telegram. It helps set goals,
+breaks them into small steps, reminds you at the right moment and checks in during the day.
+It is a private bot for one person, not a public service.</p>
+<p>If you connect Google Calendar, the coach reads your upcoming events so it doesn't
+plan around things you already have, and it can add time blocks after you agree to them.</p>
+<p><a href="/privacy">Privacy policy</a></p>
+"""
+
+_PRIVACY = """
+<h1>Privacy policy</h1>
+<p>Last updated: 10 December 2026</p>
+<p>MrSlizzle is a personal coaching bot run for a single user. This page explains what it
+stores and why.</p>
+
+<h2>What is stored</h2>
+<ul>
+<li>Recent chat messages (deleted after 48 hours), short daily and weekly summaries,
+and coaching notes the coach writes about what helps.</li>
+<li>Goals, steps, habits, reminders and their outcomes.</li>
+<li>Settings such as time zone and quiet hours.</li>
+<li>If Google Calendar is connected: an access token, stored encrypted.</li>
+</ul>
+
+<h2>How it is used</h2>
+<p>Messages are sent to Anthropic's Claude API to generate replies. Data is stored in a
+database hosted on Railway. Nothing is sold, shared for advertising, or used for anything
+other than coaching the user.</p>
+
+<h2>Google user data</h2>
+<p>With permission, the bot reads calendar events (titles and times) to plan reminders and
+check-ins, and creates calendar events only after the user confirms them. Calendar data is
+not stored beyond a short cache of up to 10 minutes and is not shared with anyone except
+being included in requests to the Claude API to answer the user.</p>
+<p>MrSlizzle's use and transfer of information received from Google APIs adheres to the
+<a href="https://developers.google.com/terms/api-services-user-data-policy">Google API
+Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+<h2>Your control</h2>
+<ul>
+<li><code>/export</code> sends you everything that is stored.</li>
+<li><code>/forget calendar</code> disconnects Google Calendar and deletes the token.
+You can also revoke access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+<li><code>/forget everything</code> deletes all stored data.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Questions: use the support email shown on the Google sign-in screen.</p>
+<p><a href="/">Home</a></p>
+"""
+
+
+@app.get("/", response_class=HTMLResponse)
 async def root():
-    return {"ok": True}
+    return HTMLResponse(_PAGE.format(title="MrSlizzle", body=_HOME))
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy():
+    return HTMLResponse(_PAGE.format(title="MrSlizzle: privacy policy", body=_PRIVACY))
 
 
 @app.get("/health")

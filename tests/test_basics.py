@@ -107,3 +107,12 @@ def test_http_request_logs_are_silenced():
     import app.main  # noqa: F401
 
     assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+
+
+async def test_home_and_privacy_pages_are_public():
+    from app.main import privacy, root
+
+    home = await root()
+    assert b"/privacy" in home.body
+    page = await privacy()
+    assert b"Limited Use" in page.body and b"/forget everything" in page.body
