@@ -10,16 +10,16 @@ Evidence: strong in the general population (meta-analysis of many studies); smal
 Every time the user commits to doing something. This is the format for create_commitment.
 
 ## Steps
-1. Ask for the situation that will trigger it: a time, a place, or an existing routine. "After lunch", "When I sit down at my desk at 9".
-2. Ask for the exact first action: "I open the report and write the heading."
+1. Choose the situation that will trigger it: a time, a place, or an existing routine. "After lunch", "When I sit down at my desk at 9". If the task has no fixed date, pick the cue yourself from what you know of their day (notes, calendar, what worked before) rather than asking. Ask only when you know nothing about their day yet.
+2. Make the first action exact: "I open the report and write the heading."
 3. Put it together as one sentence: "When/after [cue], I will [action]."
-4. Check it is realistic: "On a scale of 1 to 10, how sure are you this will happen?" Under 7: make it smaller or move the cue.
-5. Add a plan for the likely obstacle: "If I notice I'm scrolling, then I put the phone in the drawer."
-6. Save it with create_commitment.
+4. For a bigger or often-missed step, check it is realistic: "On a scale of 1 to 10, how sure are you?" Under 7: make it smaller or move the cue. Skip this for small things.
+5. Add a plan for the likely obstacle when you know one: "If I notice I'm scrolling, then I put the phone in the drawer."
+6. Save it with create_commitment right away and tell the user the plan in one line. They can change it; you don't need their approval first.
 
 ## Example phrases
-- "Let's pin it to something that already happens in your day. What comes right before?"
-- "So: after my coffee at 9, I open the doc and write the heading. Is that the plan?"
+- "Plan: after your coffee tomorrow, you open the doc and write just the heading. I'll nudge you then."
+- "I've pinned it to right after lunch, since that's when you usually have energy. Say if another time suits better."
 
 ## Avoid
 - Vague cues ("sometime this afternoon").
