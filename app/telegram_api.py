@@ -76,8 +76,10 @@ async def download_file(file_id: str) -> bytes:
     path = info["file_path"]
     async with httpx.AsyncClient(timeout=120) as client:
         response = await client.get(f"https://api.telegram.org/file/bot{config.telegram_bot_token}/{path}")
-        response.raise_for_status()
-        return response.content
+    if response.status_code != 200:
+        # never raise_for_status here: its message would contain the URL, and the URL contains the token
+        raise RuntimeError(f"Telegram file download failed with status {response.status_code}")
+    return response.content
 
 
 async def set_webhook(url: str, secret: str) -> None:

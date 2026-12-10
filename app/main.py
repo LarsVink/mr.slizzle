@@ -20,6 +20,9 @@ from app.timeutil import utcnow
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("coach")
+# The HTTP libraries log full request URLs at INFO, and Telegram URLs contain the bot token.
+for _name in ("httpx", "httpx2", "httpcore", "httpcore2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 _background: set[asyncio.Task] = set()
 

@@ -27,7 +27,13 @@ You need five accounts. Some steps give you a value to paste into Railway later;
 2. Create an API key. This is `OPENAI_API_KEY`. Leave it out if you don't want voice.
 
 ### 4. Two random secrets
-Run this in a terminal twice. The first result is `TELEGRAM_WEBHOOK_SECRET`, the second is `TOKEN_ENCRYPTION_KEY`.
+`TELEGRAM_WEBHOOK_SECRET` (Telegram allows only letters, digits, `_` and `-`; the app drops any other character):
+
+```powershell
+python -c "import secrets;print(secrets.token_urlsafe(32))"
+```
+
+`TOKEN_ENCRYPTION_KEY`:
 
 ```powershell
 python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"

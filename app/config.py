@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -21,6 +22,12 @@ def _int(name: str, default: int) -> int:
 def _float(name: str, default: float) -> float:
     value = _env(name)
     return float(value) if value else default
+
+
+def _webhook_secret() -> str:
+    # Telegram allows only A-Z, a-z, 0-9, "_" and "-" (1-256 chars); drop anything else, such as base64 "=" padding.
+    raw = _env("TELEGRAM_WEBHOOK_SECRET", "") or ""
+    return re.sub(r"[^A-Za-z0-9_-]", "", raw)[:256]
 
 
 def _database_url() -> str:
@@ -47,7 +54,7 @@ def _public_base_url() -> str | None:
 class Config:
     # Telegram
     telegram_bot_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN", "") or "")
-    telegram_webhook_secret: str = field(default_factory=lambda: _env("TELEGRAM_WEBHOOK_SECRET", "") or "")
+    telegram_webhook_secret: str = field(default_factory=_webhook_secret)
     allowed_telegram_user_id: int = field(default_factory=lambda: _int("ALLOWED_TELEGRAM_USER_ID", 0))
 
     # Claude

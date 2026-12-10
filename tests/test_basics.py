@@ -92,3 +92,18 @@ async def test_memory_store_commands(database):
             await memory_store.execute(db, {"command": "create", "path": "/memories/../x.md", "file_text": "x"})
         assert "Deleted" in await memory_store.execute(db, {"command": "delete", "path": "/memories/me.md"})
         await db.commit()
+
+
+def test_webhook_secret_drops_characters_telegram_rejects(monkeypatch):
+    from app.config import Config
+
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "abc-DEF_123+/xyz==")
+    assert Config().telegram_webhook_secret == "abc-DEF_123xyz"
+
+
+def test_http_request_logs_are_silenced():
+    import logging
+
+    import app.main  # noqa: F401
+
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
