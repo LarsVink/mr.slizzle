@@ -1,0 +1,50 @@
+"""Sending the coach's messages to the user: text, plus a voice message when wanted."""
+
+from __future__ import annotations
+
+import logging
+
+from app import db as dbmod
+from app import telegram_api, voice
+from app.config import config
+
+log = logging.getLogger(__name__)
+
+
+def wants_voice(voice_mode: str, user_spoke: bool) -> bool:
+    if not config.voice_enabled:
+        return False
+    return voice_mode == "always" or (voice_mode == "spoken" and user_spoke)
+
+
+async def send_reply(chat_id: int, text: str, *, voice_mode: str, user_spoke: bool) -> None:
+    await telegram_api.send_message(chat_id, text)
+    if wants_voice(voice_mode, user_spoke):
+        try:
+            await telegram_api.send_chat_action(chat_id, "record_voice")
+            audio = await voice.synthesize(text)
+            await telegram_api.send_voice(chat_id, audio)
+        except Exception:
+            log.exception("voice reply failed; text was sent")
+
+
+async def deliver_proactive(text: str, kind: str) -> bool:
+    """Used by the scheduler. Proactive messages are text unless voice replies are set to 'always'."""
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+        chat_id, voice_mode = settings.chat_id, settings.voice_mode
+    if chat_id is None:
+        return False
+    try:
+        await send_reply(chat_id, text, voice_mode=voice_mode, user_spoke=False)
+        return True
+    except Exception:
+        log.exception("could not deliver %s message", kind)
+        return False
+
+
+async def alert(text: str) -> None:
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+    if settings.chat_id:
+        await telegram_api.send_message(settings.chat_id, text)

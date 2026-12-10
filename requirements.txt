@@ -1,0 +1,13 @@
+anthropic>=2.19,<3
+openai>=3.66,<4
+fastapi>=0.166,<1
+uvicorn[standard]>=0.56,<1
+httpx>=0.28,<1
+SQLAlchemy[asyncio]>=2.1.10,<2.2
+asyncpg>=0.32,<1
+aiosqlite>=0.22,<1
+google-api-python-client>=2.204,<3
+google-auth>=2.63,<3
+google-auth-oauthlib>=1.5,<2
+cryptography>=51,<52
+tzdata>=2025.2

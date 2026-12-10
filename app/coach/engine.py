@@ -1,0 +1,251 @@
+"""The coach engine: builds a request from the database, runs Claude with tools, saves the result.
+
+Each turn is rebuilt from the database, so there is no long conversation to expire:
+  system  = [stable coach prompt + skills index (cached)] + [today's context]
+  tools   = fixed list (cached with the system prompt)
+  messages= short buffer of recent messages (plain text) + the new message or scheduler trigger
+Within a turn the message list is append-only (thinking blocks are passed back unchanged).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+import anthropic
+from sqlalchemy import select, update
+
+from app import db as dbmod
+from app.coach import context as ctxmod
+from app.coach import skills
+from app.coach.tools import TOOL_DEFINITIONS, ToolContext, describe_args, run_tool
+from app.config import config
+from app.models import Checkin, RecentMessage, UsageDaily
+from app.timeutil import local_today, utcnow
+
+log = logging.getLogger(__name__)
+
+BUFFER_MESSAGES = 30
+BUFFER_HOURS = 48
+MAX_TOKENS = 16000
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+SKIP = "[[SKIP]]"
+
+_PROMPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt.md")
+
+# One turn at a time, so chat and scheduler never interleave in the message buffer.
+turn_lock = asyncio.Lock()
+
+
+def stable_system_prompt() -> str:
+    with open(_PROMPT_PATH, encoding="utf-8") as handle:
+        template = handle.read()
+    return template.replace("{skills_index}", skills.skills_index())
+
+
+_client: anthropic.AsyncAnthropic | None = None
+
+
+def get_client() -> anthropic.AsyncAnthropic:
+    global _client
+    if _client is None:
+        _client = anthropic.AsyncAnthropic(api_key=config.anthropic_api_key, max_retries=3, timeout=180.0)
+    return _client
+
+
+def set_client(client: Any) -> None:
+    """Swap the client (tests)."""
+    global _client
+    _client = client
+
+
+@dataclass
+class TurnResult:
+    text: str = ""
+    skipped: bool = False
+    notes: dict[str, Any] = field(default_factory=dict)
+    tool_calls: list[str] = field(default_factory=list)
+
+
+async def create_message(*, system, messages, tools=None, effort: str | None = None, max_tokens: int = MAX_TOKENS, usage_sink: list | None = None):
+    """One Claude request with server-side refusal fallback.
+
+    Token usage is recorded right away, or added to usage_sink when the caller holds an open
+    database transaction and records it after committing.
+    """
+    kwargs: dict[str, Any] = dict(
+        model=config.claude_model,
+        max_tokens=max_tokens,
+        system=system,
+        messages=messages,
+        output_config={"effort": effort or config.chat_effort},
+        betas=[FALLBACK_BETA],
+        fallbacks="default",
+    )
+    if tools:
+        kwargs["tools"] = tools
+    response = await get_client().beta.messages.create(**kwargs)
+    if usage_sink is not None:
+        usage_sink.append(response)
+    else:
+        await record_usage(response)
+    return response
+
+
+async def record_usage(response) -> None:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return
+    try:
+        async with dbmod.session() as db:
+            settings = await dbmod.get_settings(db)
+            day = local_today(settings.timezone)
+            row = await db.get(UsageDaily, day)
+            if row is None:
+                row = UsageDaily(day=day, requests=0, input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
+                db.add(row)
+            row.requests += 1
+            row.input_tokens += usage.input_tokens or 0
+            row.output_tokens += usage.output_tokens or 0
+            row.cache_read_tokens += getattr(usage, "cache_read_input_tokens", 0) or 0
+            row.cache_write_tokens += getattr(usage, "cache_creation_input_tokens", 0) or 0
+            await db.commit()
+    except Exception:
+        log.exception("could not record usage")
+
+
+def _block_to_param(block) -> dict:
+    return block.to_dict(exclude_none=True) if hasattr(block, "to_dict") else dict(block)
+
+
+async def _history(db) -> list[dict]:
+    since = utcnow() - timedelta(hours=BUFFER_HOURS)
+    rows = list((await db.execute(
+        select(RecentMessage).where(RecentMessage.created_at >= since).order_by(RecentMessage.created_at.desc(), RecentMessage.id.desc()).limit(BUFFER_MESSAGES)
+    )).scalars())
+    rows.reverse()
+    messages: list[dict] = []
+    for row in rows:
+        text = row.text
+        if row.role == "user" and row.voice:
+            text = "(spoken) " + text
+        if row.role == "assistant" and row.kind == "proactive":
+            text = "(sent proactively) " + text
+        messages.append({"role": row.role, "content": text})
+    if messages and messages[0]["role"] != "user":
+        messages.insert(0, {"role": "user", "content": "(Earlier conversation is covered by the summaries in the context.)"})
+    return messages
+
+
+def _refusal_text(settings) -> str:
+    contacts = settings.crisis_contacts or "your local emergency number (findahelpline.com lists crisis lines by country)"
+    return (
+        "I can't help with that one here. If you're going through something hard or feel unsafe, please reach out to "
+        f"{contacts}. I'm still here for planning and coaching whenever you want."
+    )
+
+
+async def run_turn(*, user_text: str | None = None, voice: bool = False, trigger: str | None = None, effort: str | None = None) -> TurnResult:
+    """Run one coach turn. Either user_text (a message from the user) or trigger (scheduler) is given."""
+    async with turn_lock:
+        return await _run_turn(user_text=user_text, voice=voice, trigger=trigger, effort=effort)
+
+
+async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, effort: str | None) -> TurnResult:
+    result = TurnResult()
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+
+        if user_text is not None:
+            db.add(RecentMessage(role="user", text=user_text, voice=voice, kind="chat"))
+            await db.execute(update(Checkin).where(Checkin.answered_at.is_(None)).values(answered_at=utcnow()))
+            await db.commit()
+
+        messages = await _history(db)
+        if not messages:
+            messages = [{"role": "user", "content": "(No messages yet.)"}]
+        if trigger:
+            messages.append({"role": "user", "content": "[No new message from the user. The scheduler started this turn.]"})
+            messages.append({"role": "system", "content": trigger})
+        elif voice:
+            messages.append({"role": "system", "content": "The user spoke this message. Your reply will also be read aloud: write for the ear, plain sentences, under about 80 words."})
+
+        context_text = await ctxmod.build_context(db, settings)
+        system = [
+            {"type": "text", "text": stable_system_prompt(), "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "Current context (rebuilt for every turn):\n\n" + context_text},
+        ]
+        tool_ctx = ToolContext(db=db, settings=settings)
+        responses: list = []
+        texts: list[str] = []
+        refused = False
+
+        for _round in range(config.max_tool_rounds):
+            response = await create_message(system=system, messages=messages, tools=TOOL_DEFINITIONS, effort=effort, usage_sink=responses)
+            if response.stop_reason == "refusal":
+                log.warning("refusal: %s", getattr(response, "stop_details", None))
+                refused = True
+                break
+            messages.append({"role": "assistant", "content": [_block_to_param(b) for b in response.content]})
+            for block in response.content:
+                if block.type == "text" and block.text.strip():
+                    texts.append(block.text.strip())
+            if response.stop_reason == "tool_use":
+                tool_results = []
+                for block in response.content:
+                    if block.type != "tool_use":
+                        continue
+                    output, is_error = await run_tool(tool_ctx, block.name, block.input or {})
+                    result.tool_calls.append(f"{block.name}({describe_args(block.input or {})}) -> {'ERROR ' if is_error else ''}{output[:200]}")
+                    tool_results.append({"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error})
+                messages.append({"role": "user", "content": tool_results})
+                continue
+            if response.stop_reason == "pause_turn":
+                continue
+            break
+        else:
+            log.warning("tool round limit reached")
+
+        if refused:
+            text = _refusal_text(settings)
+        else:
+            text = "\n\n".join(texts).strip()
+
+        if text == SKIP or (trigger and SKIP in text and len(text) < 40):
+            result.skipped = True
+            await db.commit()
+            for response in responses:
+                await record_usage(response)
+            result.notes = tool_ctx.notes
+            return result
+
+        if not text:
+            text = "Sorry, I lost my train of thought there. Could you say that again?"
+        text = text.replace(SKIP, "").strip()
+
+        db.add(RecentMessage(role="assistant", text=text, voice=False, kind="proactive" if trigger else "chat"))
+        await db.commit()
+    for response in responses:
+        await record_usage(response)
+    for call in result.tool_calls:
+        log.info("tool: %s", call)
+    result.text = text
+    result.notes = tool_ctx.notes
+    return result
+
+
+async def simple_completion(prompt: str, system_text: str, effort: str = "low", max_tokens: int = 4000) -> str:
+    """A plain request without tools (summaries)."""
+    response = await create_message(
+        system=[{"type": "text", "text": system_text}],
+        messages=[{"role": "user", "content": prompt}],
+        effort=effort,
+        max_tokens=max_tokens,
+    )
+    if response.stop_reason == "refusal":
+        return ""
+    return "\n".join(b.text for b in response.content if b.type == "text").strip()
