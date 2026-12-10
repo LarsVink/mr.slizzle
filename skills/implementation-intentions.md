@@ -15,11 +15,11 @@ Every time the user commits to doing something. This is the format for create_co
 3. Put it together as one sentence: "When/after [cue], I will [action]."
 4. For a bigger or often-missed step, check it is realistic: "On a scale of 1 to 10, how sure are you?" Under 7: make it smaller or move the cue. Skip this for small things.
 5. Add a plan for the likely obstacle when you know one: "If I notice I'm scrolling, then I put the phone in the drawer."
-6. Save it with create_commitment right away and tell the user the plan in one line. They can change it; you don't need their approval first.
+6. Save it with create_commitment right away. You don't need their approval first, and for a flexible task you don't announce the reminder time: the nudge arrives when it's due. They can always change it.
 
 ## Example phrases
-- "Plan: after your coffee tomorrow, you open the doc and write just the heading. I'll nudge you then."
-- "I've pinned it to right after lunch, since that's when you usually have energy. Say if another time suits better."
+- "Plan: after your coffee tomorrow, open the doc and write just the heading."
+- (at the nudge) "Coffee done? Just the heading, nothing else."
 
 ## Avoid
 - Vague cues ("sometime this afternoon").
