@@ -11,9 +11,9 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import gcal
+from app import gcal, weather
 from app.coach import memory_store
-from app.coach.tools import ORIENTATION_STEPS
+from app.coach.tools import ORIENTATION_STEPS, get_brief_time
 from app.models import Commitment, Goal, Habit, HabitLapse, Reminder, Settings, Step, Summary
 from app.timeutil import fmt_local, local_now, utcnow
 
@@ -25,7 +25,7 @@ ORIENTATION_GUIDE = {
     "about_you": "About them: what to call them, time zone (save it with update_settings), work or study, what a normal day looks like.",
     "adhd": "Their ADHD: where it hits hardest, what they have tried, what helped and what did not.",
     "coaching_style": "How to coach them: tone, how hard to push, what makes them shut down.",
-    "practical": "Practical: confirm quiet hours (currently {quiet}), one or two check-ins a day at random times, voice replies (currently '{voice}'), crisis contacts for their country, and offer the Google Calendar connect link.",
+    "practical": "Practical: confirm quiet hours (currently {quiet}), one or two check-ins a day at random times, voice replies (currently '{voice}'), crisis contacts for their country, the morning brief time and their town for the weather, and offer the Google Calendar connect link.",
     "first_goals": "First goals: one to three goals, each concrete, with why it matters; set the first small step and an if-then commitment for at least one.",
     "habits": "Habits: any habit they want to build or bring back, with a cue and a smallest version.",
 }
@@ -113,6 +113,12 @@ async def build_context(db: AsyncSession, settings: Settings) -> str:
         f"proactive messages {'PAUSED by the user' if settings.paused else 'on'}.",
         f"Crisis contacts: {settings.crisis_contacts or 'not saved yet (ask during orientation)'}",
     ]
+    brief_time = await get_brief_time(db)
+    place = await weather.get_place(db)
+    parts.append(
+        f"Morning brief: {'off' if brief_time == 'off' else 'daily at ' + brief_time}; "
+        f"weather place: {place[0] if place else 'not saved yet (ask for their town when it fits)'}."
+    )
     if settings.orientation_state != "done":
         parts.append(orientation_block(settings))
 

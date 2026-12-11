@@ -14,12 +14,13 @@ from typing import Awaitable, Callable
 from sqlalchemy import delete, select, update
 
 from app import db as dbmod
-from app import gcal
+from app import gcal, weather
 from app.coach import engine
 from app.coach.context import due_topics
-from app.coach.tools import CHECKBACK_DAYS
+from app.coach.tools import CHECKBACK_DAYS, get_brief_time
 from app.models import (
     Checkin,
+    Commitment,
     Goal,
     Habit,
     HabitLapse,
@@ -49,6 +50,7 @@ FOLLOWUP_OFFSETS_MIN = [45, 120, 240, 360, 480]  # minutes after the original me
 HABIT_NUDGE_SPACING_DAYS = [1, 3, 7, 14]  # after each time a lapsed habit is brought up
 MIN_CHECKIN_GAP = timedelta(hours=3)
 TOPICS_PER_CHECKIN = 2
+BRIEF_QUIET_AFTER = timedelta(minutes=60)  # no random check-in this soon after the morning brief
 
 # deliver(text, kind) -> True when sent. Set by app.main.
 Sender = Callable[[str, str], Awaitable[bool]]
@@ -113,6 +115,10 @@ async def plan_checkins_for_day(day: date, now: datetime | None = None, replan: 
             pass
         except Exception:
             log.exception("calendar read for planning failed")
+        brief_time = await get_brief_time(db)
+        if brief_time != "off":
+            brief_at = to_utc(local_dt(day, parse_hhmm(brief_time), tz), tz)
+            busy.append((brief_at, brief_at + BRIEF_QUIET_AFTER))
         times = pick_checkin_times(day, settings, busy, now)
         for i, t in enumerate(times):
             kind = "weekly_review" if day.weekday() == 6 and i == len(times) - 1 else "checkin"
@@ -121,6 +127,75 @@ async def plan_checkins_for_day(day: date, now: datetime | None = None, replan: 
         await db.commit()
         log.info("planned %d check-in(s) for %s", len(times), day)
         return times
+
+
+# ------------------------------------------------------------------ morning brief
+
+
+def _day_bounds(day: date, tz: str) -> tuple[datetime, datetime]:
+    start = to_utc(local_dt(day, parse_hhmm("00:00"), tz), tz)
+    return start, to_utc(local_dt(day + timedelta(days=1), parse_hhmm("00:00"), tz), tz)
+
+
+async def plan_brief_for_day(day: date, now: datetime | None = None, replan: bool = False) -> datetime | None:
+    """Schedule the morning brief for a local day, once. Returns when it is due, or None."""
+    now = now or utcnow()
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+        if settings.chat_id is None:
+            return None
+        key = f"brief:{day.isoformat()}"
+        if replan:
+            await db.execute(update(Reminder).where(Reminder.status == "pending", Reminder.kind == "brief", Reminder.due_at > now).values(status="cancelled"))
+        elif await dbmod.kv_get(db, key):
+            return None
+        tz = settings.timezone
+        brief_time = await get_brief_time(db)
+        start, end = _day_bounds(day, tz)
+        already = (await db.execute(
+            select(Reminder.id).where(Reminder.kind == "brief", Reminder.status.in_(["pending", "sending", "sent"]), Reminder.due_at >= start, Reminder.due_at < end).limit(1)
+        )).first()
+        due = None
+        if brief_time != "off" and not already:
+            due = to_utc(local_dt(day, parse_hhmm(brief_time), tz), tz)
+            if due > now:
+                db.add(Reminder(kind="brief", due_at=due, text="morning brief", follow_up=False))
+            else:
+                due = None  # that time has passed today; tomorrow's comes with the nightly job
+        await dbmod.kv_set(db, key, brief_time)
+        await db.commit()
+        return due
+
+
+async def brief_material(db, settings: Settings, now: datetime) -> str:
+    """Today's calendar, tasks and weather, gathered right before the brief is written."""
+    tz = settings.timezone
+    day = to_local(now, tz).date()
+    start, end = _day_bounds(day, tz)
+    parts = []
+    try:
+        events = await gcal.list_events(db, start, end)
+        parts.append("Calendar today:\n" + ("\n".join(gcal.format_event(e, tz) for e in events) if events else "nothing scheduled"))
+    except gcal.NotConnected:
+        parts.append("Calendar: Google Calendar is not connected.")
+    except Exception:
+        log.exception("calendar read for brief failed")
+        parts.append("Calendar: could not be read right now.")
+    commitments = list((await db.execute(
+        select(Commitment).where(Commitment.outcome.is_(None), Commitment.due_at < end).order_by(Commitment.due_at)
+    )).scalars())
+    today_c = [c for c in commitments if c.due_at >= start]
+    overdue = [c for c in commitments if c.due_at < start]
+    reminders = list((await db.execute(
+        select(Reminder).where(Reminder.status == "pending", Reminder.kind == "reminder", Reminder.due_at >= start, Reminder.due_at < end).order_by(Reminder.due_at)
+    )).scalars())
+    task_lines = [f"- commitment #{c.id} ({fmt_local(c.due_at, tz, with_date=False)}): {c.plan}" for c in today_c]
+    task_lines += [f"- reminder ({fmt_local(r.due_at, tz, with_date=False)}): {r.text}" for r in reminders]
+    parts.append("Tasks today:\n" + ("\n".join(task_lines) if task_lines else "none planned"))
+    if overdue:
+        parts.append("Still open from earlier days:\n" + "\n".join(f"- commitment #{c.id}: {c.plan}" for c in overdue[:5]))
+    parts.append(await weather.report(db, tz))
+    return "\n\n".join(parts)
 
 
 # ------------------------------------------------------------------ habit lapses
@@ -190,6 +265,7 @@ async def nightly(today: date, now: datetime | None = None) -> None:
     lapsed = await detect_lapses(now)
     if lapsed:
         log.info("lapsed habits: %s", lapsed)
+    await plan_brief_for_day(today, now)
     await plan_checkins_for_day(today, now)
 
 
@@ -246,8 +322,19 @@ async def write_weekly_summary(week_start: date, tz: str) -> None:
 # ------------------------------------------------------------------ sending
 
 
-def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], origin: Reminder | None, origin_text: str) -> str:
+def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], origin: Reminder | None, origin_text: str, material: str = "") -> str:
     tz = settings.timezone
+    if reminder.kind == "brief":
+        return (
+            "Morning brief. Write one short message (about 60 to 120 words) that gets them oriented for today:\n"
+            "- the weather in one line, with what it means for them (umbrella, jacket, a good window for a walk);\n"
+            "- today's appointments with their times, in order;\n"
+            "- today's tasks and commitments. For reminders and commitments whose time you picked yourself, name the task but not the time;\n"
+            "- end with the one thing to start with, or a light question about it.\n"
+            "Plain text; a short list is fine here. Skip empty parts rather than saying 'nothing'; on an empty day, say it's open and suggest one small thing from their goals. "
+            "If no weather place is saved, end by asking which town they're in instead. Your personality can show in one line, not more.\n\n"
+            + material
+        )
     topic_lines = "\n".join("- " + t.split(" ", 1)[1] for t in topics)
     if reminder.kind == "checkin":
         base = (
@@ -353,13 +440,14 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
             )).scalars().first()
             origin_text = last.text if last else ""
 
+        material = await brief_material(db, settings, now) if reminder.kind == "brief" else ""
         topics: list[str] = []
         if reminder.kind in ("checkin", "weekly_review"):
             all_topics = await due_topics(db, settings)
             order = ["commitment", "habit_lapse", "goal_checkback", "habit_revisit"]
             all_topics.sort(key=lambda t: order.index(t.split(":", 1)[0]) if t.split(":", 1)[0] in order else 99)
             topics = all_topics[:TOPICS_PER_CHECKIN]
-        trigger = _trigger_text(reminder, settings, topics, origin, origin_text)
+        trigger = _trigger_text(reminder, settings, topics, origin, origin_text, material)
         effort = engine.config.deep_effort if reminder.kind == "weekly_review" else None
         await db.commit()
 
@@ -412,6 +500,7 @@ async def replan_today() -> None:
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
         today = local_now(settings.timezone).date()
+    await plan_brief_for_day(today, replan=True)
     await plan_checkins_for_day(today, replan=True)
 
 
@@ -462,6 +551,12 @@ async def run_forever(deliver: Sender, alert: Callable[[str], Awaitable[None]]) 
         # Anything stuck in "sending" from a crash goes back in the queue.
         await db.execute(update(Reminder).where(Reminder.status == "sending").values(status="pending"))
         await db.commit()
+        settings = await dbmod.get_settings(db)
+        today = local_now(settings.timezone).date()
+    try:
+        await plan_brief_for_day(today)  # in case the nightly job ran before this feature existed
+    except Exception:
+        log.exception("planning the morning brief failed")
     while True:
         try:
             await tick(deliver)

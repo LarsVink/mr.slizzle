@@ -14,7 +14,8 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import gcal
+from app import db as dbmod
+from app import gcal, weather
 from app.coach import memory_store, skills
 from app.models import (
     Checkin,
@@ -34,6 +35,12 @@ from app.timeutil import fmt_local, is_valid_timezone, parse_user_datetime, utcn
 MAX_ACTIVE_GOALS = 3
 CHECKBACK_DAYS = [7, 21, 60]  # after completion: about 1 week, 3 weeks, 2 months
 ORIENTATION_STEPS = ["about_you", "adhd", "coaching_style", "practical", "first_goals", "habits"]
+BRIEF_KEY = "brief_time"  # "HH:MM" local, or "off"
+DEFAULT_BRIEF_TIME = "08:15"
+
+
+async def get_brief_time(db: AsyncSession) -> str:
+    return await dbmod.kv_get(db, BRIEF_KEY, DEFAULT_BRIEF_TIME)
 
 
 class ToolError(Exception):
@@ -460,6 +467,11 @@ async def get_calendar_events(ctx: ToolContext, args: dict) -> str:
     return "\n".join(gcal.format_event(e, ctx.tz) for e in events)
 
 
+async def get_weather(ctx: ToolContext, args: dict) -> str:
+    days = int(args.get("days") or 1)
+    return await weather.report(ctx.db, ctx.tz, days)
+
+
 async def create_calendar_block(ctx: ToolContext, args: dict) -> str:
     if not args.get("user_confirmed"):
         raise ToolError("Propose the block in chat first (title and time) and only call this after the user says yes, with user_confirmed=true.")
@@ -548,7 +560,25 @@ async def update_settings(ctx: ToolContext, args: dict) -> str:
     if args.get("crisis_contacts") is not None:
         s.crisis_contacts = args["crisis_contacts"]
         changed.append("crisis_contacts")
-    if any(k in changed for k in ("timezone", "checkin_window_start", "checkin_window_end", "checkins_min", "checkins_max")):
+    if args.get("morning_brief"):
+        value = args["morning_brief"].strip().lower()
+        if value != "off":
+            try:
+                hours, minutes = value.split(":")
+                assert 0 <= int(hours) < 24 and 0 <= int(minutes) < 60
+            except (ValueError, AssertionError):
+                raise ToolError("morning_brief must be HH:MM or 'off'.")
+            value = f"{int(hours):02d}:{int(minutes):02d}"
+        await dbmod.kv_set(ctx.db, BRIEF_KEY, value)
+        changed.append("morning_brief")
+    if args.get("weather_place"):
+        try:
+            label, lat, lon = await weather.geocode(args["weather_place"])
+        except weather.WeatherError as exc:
+            raise ToolError(f"Could not set the weather place: {exc}. Ask for a nearby town or city name.")
+        await weather.set_place(ctx.db, label, lat, lon)
+        changed.append(f"weather_place ({label})")
+    if any(k in changed for k in ("timezone", "checkin_window_start", "checkin_window_end", "checkins_min", "checkins_max", "morning_brief")):
         ctx.notes["replan_checkins"] = True
     return "Updated: " + (", ".join(changed) if changed else "nothing")
 
@@ -651,11 +681,12 @@ TOOL_DEFINITIONS: list[dict] = [
         {"title": S, "start": WHEN, "end": WHEN, "description": S, "user_confirmed": B},
         ["title", "start", "end", "user_confirmed"],
     ),
+    _tool("get_weather", "Weather forecast for the user's saved place: today, or up to 3 days.", {"days": I}),
     _tool("get_calendar_connect_link", "Get a link the user opens to connect Google Calendar.", {}),
     _tool("get_progress_stats", "Follow-through numbers, check-in answers, completed goals and habit gap history for the last N days.", {"days": I}),
     _tool(
         "update_settings",
-        "Change the user's settings when they ask: time zone (IANA name), quiet hours, check-in window and count, follow-ups, voice replies, crisis contacts.",
+        "Change the user's settings when they ask: time zone (IANA name), quiet hours, check-in window and count, follow-ups, voice replies, crisis contacts, morning brief time, weather place.",
         {
             "timezone": S,
             "quiet_start": {"type": "string", "description": "HH:MM"},
@@ -667,6 +698,8 @@ TOOL_DEFINITIONS: list[dict] = [
             "followups": I,
             "voice_mode": {"type": "string", "enum": ["spoken", "always", "never"]},
             "crisis_contacts": {"type": "string", "description": "Crisis lines and emergency number for the user's country"},
+            "morning_brief": {"type": "string", "description": "Local time HH:MM for the daily morning brief, or 'off'"},
+            "weather_place": {"type": "string", "description": "Town or city for the weather, e.g. 'Esch-sur-Alzette'. Only the place, never a street address."},
         },
     ),
     _tool(
@@ -699,6 +732,7 @@ HANDLERS: dict[str, Handler] = {
     "snooze_reminder": snooze_reminder,
     "get_calendar_events": get_calendar_events,
     "create_calendar_block": create_calendar_block,
+    "get_weather": get_weather,
     "get_calendar_connect_link": get_calendar_connect_link,
     "get_progress_stats": get_progress_stats,
     "update_settings": update_settings,
