@@ -33,14 +33,21 @@ async def test_everything_needs_a_connected_phone(client):
             assert (await client.request(method, path, headers=headers, json={})).status_code == 401, path
 
 
-async def test_code_works_once_and_expires(client, monkeypatch):
+async def test_code_works_once_and_has_no_time_limit(client, monkeypatch):
     code = await mobile_api.new_pairing_code()
     assert (await client.post("/api/pair", json={"code": code})).status_code == 200
     assert (await client.post("/api/pair", json={"code": code})).status_code == 403
     code = await mobile_api.new_pairing_code()
-    later = utcnow() + timedelta(minutes=11)
+    later = utcnow() + timedelta(days=30)
     monkeypatch.setattr(mobile_api, "utcnow", lambda: later)
-    assert (await client.post("/api/pair", json={"code": code})).status_code == 403
+    assert (await client.post("/api/pair", json={"code": code})).status_code == 200
+
+
+async def test_new_code_replaces_the_old_one(client):
+    old = await mobile_api.new_pairing_code()
+    new = await mobile_api.new_pairing_code()
+    assert (await client.post("/api/pair", json={"code": old})).status_code == 403
+    assert (await client.post("/api/pair", json={"code": new})).status_code == 200
 
 
 async def test_code_stops_working_after_wrong_tries(client):

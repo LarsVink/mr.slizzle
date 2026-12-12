@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -30,7 +30,6 @@ router = APIRouter(prefix="/api")
 CODE_KEY = "app_pairing"
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes such as 0/O or 1/I/L
 CODE_LENGTH = 8
-CODE_MINUTES = 10
 CODE_TRIES = 5
 
 
@@ -42,9 +41,9 @@ def _hash(value: str) -> str:
 
 
 async def new_pairing_code() -> str:
-    """A one-time code for the app. A new one replaces the old one."""
+    """A one-time code for the app. It works until it is used, replaced, or guessed wrong too often."""
     code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
-    data = {"hash": _hash(code), "expires": (utcnow() + timedelta(minutes=CODE_MINUTES)).isoformat(), "tries": 0}
+    data = {"hash": _hash(code), "tries": 0}
     async with dbmod.session() as db:
         await dbmod.kv_set(db, CODE_KEY, json.dumps(data))
         await db.commit()
@@ -75,8 +74,8 @@ async def pair(body: PairIn):
     async with _pair_lock, dbmod.session() as db:
         raw = await dbmod.kv_get(db, CODE_KEY)
         data = json.loads(raw) if raw else None
-        if not data or datetime.fromisoformat(data["expires"]) < utcnow():
-            raise HTTPException(403, "That code has expired. Send /app to Mr. Slizzle in Telegram for a new one.")
+        if not data:
+            raise HTTPException(403, "That code no longer works. Send /app to Mr. Slizzle in Telegram for a new one.")
         if not secrets.compare_digest(_hash(code), data["hash"]):
             data["tries"] += 1
             await dbmod.kv_set(db, CODE_KEY, json.dumps(data) if data["tries"] < CODE_TRIES else "")

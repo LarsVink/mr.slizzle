@@ -196,7 +196,7 @@ async def handle_command(chat_id: int, text: str) -> bool:
             await telegram_api.send_message(chat_id, "The app is disconnected." if count else "No phone was connected.")
             return True
         code = await mobile_api.new_pairing_code()
-        await telegram_api.send_message(chat_id, f"Type this code in the app:\n\n{code}\n\nIt works once, for {mobile_api.CODE_MINUTES} minutes. Don't share it: whoever has it can read this chat.")
+        await telegram_api.send_message(chat_id, f"Type this code in the app:\n\n{code}\n\nIt works once. Don't share it: whoever has it can read this chat.")
         return True
 
     if command == "/cost":
