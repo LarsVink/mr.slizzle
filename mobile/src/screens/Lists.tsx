@@ -4,7 +4,7 @@ import { disconnect, getTracking, NotConnected, type Item, type Tracking as Data
 import { setUpNotifications } from '../notifications';
 import { color, type } from '../theme';
 import { BigButton, IconButton, Row, type IconName } from '../ui';
-import { getReadAloud, setReadAloud } from '../voice';
+import { getPause, getReadAloud, pauses, setPause, setReadAloud, type Pause } from '../voice';
 
 const Page = (p: { title: string; onBack: () => void; right?: ReactNode; refresh?: { busy: boolean; run: () => void }; children: ReactNode }) => (
   <View style={{ flex: 1 }}>
@@ -72,12 +72,16 @@ export function Tracking(p: { onBack: () => void; onSettings: () => void; onDisc
   );
 }
 
+const pauseLabel: Record<Pause, string> = { short: 'A short pause', normal: 'A normal pause', long: 'A long pause', press: 'I press you' };
+
 export function Settings(p: { onBack: () => void; onDisconnected: () => void }) {
   const [aloud, setAloud] = useState<boolean | null>(null);
+  const [pause, setPauseState] = useState<Pause | null>(null);
   const [nudges, setNudges] = useState<boolean | null>(null);
   const [sure, setSure] = useState(false);
   useEffect(() => {
     void getReadAloud().then(setAloud);
+    void getPause().then(setPauseState);
     void setUpNotifications().then(setNudges).catch(() => setNudges(false));
   }, []);
 
@@ -89,6 +93,16 @@ export function Settings(p: { onBack: () => void; onDisconnected: () => void }) 
         onPress={() => {
           setAloud(!aloud);
           void setReadAloud(!aloud);
+        }}
+      />
+      <Row
+        title="I'm done talking after"
+        value={pause ? pauseLabel[pause] : ''}
+        onPress={() => {
+          const all = Object.keys(pauses) as Pause[];
+          const next = all[(all.indexOf(pause ?? 'normal') + 1) % all.length];
+          setPauseState(next);
+          void setPause(next);
         }}
       />
       <Row title="Nudges" value={nudges === null ? '' : nudges ? 'Here and Telegram' : 'In Telegram'} onPress={nudges === false ? () => void Linking.openSettings() : undefined} />
