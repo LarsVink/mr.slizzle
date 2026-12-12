@@ -97,7 +97,7 @@ You can also just say things like "what do you know about me?", "forget that I s
 ## Costs (estimates, check current prices)
 
 - Railway: about $5 to $10 a month.
-- Claude Sonnet 5.5: roughly 1 to 2 cents per message. `/cost` shows the running estimate; the Claude Console shows the real bill.
+- Claude Sonnet 5.5: roughly 1.5 to 3 cents per message (simulated; depends on how many notes there are and how fast you reply). `/cost` shows the running estimate; the Claude Console shows the real bill.
 - OpenAI voice: a few dollars a month for a few minutes of voice a day.
 
 ## Privacy

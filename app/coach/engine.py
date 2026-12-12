@@ -1,9 +1,12 @@
 """The coach engine: builds a request from the database, runs Claude with tools, saves the result.
 
 Each turn is rebuilt from the database, so there is no long conversation to expire:
-  system  = [stable coach prompt + skills index (cached)] + [today's context]
-  tools   = fixed list (cached with the system prompt)
-  messages= short buffer of recent messages (plain text) + the new message or scheduler trigger
+  tools   = fixed list
+  system  = [coach prompt + skills index] + [steady context: notes, goals, habits, summaries]
+  messages= short buffer of recent messages + the new message + [live context, scheduler trigger]
+Ordered from what changes least to what changes most, because only an unchanged beginning is billed
+at the cached price. Cache marks: after each system block, after the last chat message, and (the
+automatic one) at the end of the request, so later tool rounds in the same turn reuse all of it.
 Within a turn the message list is append-only (thinking blocks are passed back unchanged).
 """
 
@@ -17,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 import anthropic
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app import db as dbmod
 from app.coach import context as ctxmod
@@ -29,7 +32,13 @@ from app.timeutil import local_today, utcnow
 
 log = logging.getLogger(__name__)
 
-BUFFER_MESSAGES = 30
+BUFFER_MESSAGES = 30  # at least this many recent messages
+BUFFER_STEP = 16  # old messages drop out in blocks of this size, so the cached beginning stays the same for a while
+CACHE = {"type": "ephemeral"}  # kept 5 minutes after the last use
+# The fixed instructions are the biggest part and never change between turns. Keeping them an hour costs
+# more to save (2x instead of 1.25x) but pays off because replies are often 5 to 60 minutes apart.
+CACHE_HOUR = {"type": "ephemeral", "ttl": "1h"}
+HOUR_WRITE_WEIGHT = 1.6  # price of a one-hour save relative to a five-minute one
 BUFFER_HOURS = 48
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -88,6 +97,7 @@ async def create_message(*, system, messages, tools=None, effort: str | None = N
     )
     if tools:
         kwargs["tools"] = tools
+        kwargs["cache_control"] = CACHE  # tool turns often need another round, which then rereads this one cheaply
     response = await get_client().beta.messages.create(**kwargs)
     if usage_sink is not None:
         usage_sink.append(response)
@@ -112,7 +122,10 @@ async def record_usage(response) -> None:
             row.input_tokens += usage.input_tokens or 0
             row.output_tokens += usage.output_tokens or 0
             row.cache_read_tokens += getattr(usage, "cache_read_input_tokens", 0) or 0
-            row.cache_write_tokens += getattr(usage, "cache_creation_input_tokens", 0) or 0
+            written = getattr(usage, "cache_creation_input_tokens", 0) or 0
+            hour = getattr(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens", 0) or 0
+            # One column, one price: count one-hour saves as the equivalent number of five-minute ones.
+            row.cache_write_tokens += round(written - hour + hour * HOUR_WRITE_WEIGHT)
             await db.commit()
     except Exception:
         log.exception("could not record usage")
@@ -123,9 +136,11 @@ def _block_to_param(block) -> dict:
 
 
 async def _history(db) -> list[dict]:
-    since = utcnow() - timedelta(hours=BUFFER_HOURS)
+    since = (utcnow() - timedelta(hours=BUFFER_HOURS)).replace(minute=0, second=0, microsecond=0)
+    newest = (await db.execute(select(func.max(RecentMessage.id)))).scalar() or 0
+    first_id = (newest - BUFFER_MESSAGES + 1) // BUFFER_STEP * BUFFER_STEP
     rows = list((await db.execute(
-        select(RecentMessage).where(RecentMessage.created_at >= since).order_by(RecentMessage.created_at.desc(), RecentMessage.id.desc()).limit(BUFFER_MESSAGES)
+        select(RecentMessage).where(RecentMessage.created_at >= since, RecentMessage.id >= first_id).order_by(RecentMessage.created_at.desc(), RecentMessage.id.desc())
     )).scalars())
     rows.reverse()
     messages: list[dict] = []
@@ -168,17 +183,20 @@ async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, 
         messages = await _history(db)
         if not messages:
             messages = [{"role": "user", "content": "(No messages yet.)"}]
+        messages[-1]["content"] = [{"type": "text", "text": messages[-1]["content"], "cache_control": CACHE}]
+
+        steady, live = await ctxmod.build_context(db, settings)
+        system = [
+            {"type": "text", "text": stable_system_prompt(), "cache_control": CACHE_HOUR},
+            {"type": "text", "text": "Current context:\n\n" + steady, "cache_control": CACHE},
+        ]
+        note = "Current context, live part (from the app, not written by the user):\n\n" + live
         if trigger:
             messages.append({"role": "user", "content": "[No new message from the user. The scheduler started this turn.]"})
-            messages.append({"role": "system", "content": trigger})
+            note += "\n\n" + trigger
         elif voice:
-            messages.append({"role": "system", "content": "The user spoke this message. Your reply will also be read aloud: write for the ear, plain sentences, under about 80 words."})
-
-        context_text = await ctxmod.build_context(db, settings)
-        system = [
-            {"type": "text", "text": stable_system_prompt(), "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": "Current context (rebuilt for every turn):\n\n" + context_text},
-        ]
+            note += "\n\nThe user spoke this message. Your reply will also be read aloud: write for the ear, plain sentences, under about 80 words."
+        messages.append({"role": "system", "content": note})
         tool_ctx = ToolContext(db=db, settings=settings)
         responses: list = []
         texts: list[str] = []

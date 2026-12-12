@@ -1,6 +1,10 @@
 """Builds the per-request context: everything the coach should know right now.
 
-This text changes from turn to turn, so it goes after the cached part of the system prompt.
+It comes in two parts, because unchanged text at the start of a request is billed at the cheap
+cached price:
+  steady: settings, notes, goals, habits, summaries. Changes now and then; sent in the system prompt.
+  live:   the time, commitments, reminders, calendar. Changes every turn; sent after the chat messages.
+Anything that changes on most turns belongs in "live", or it makes the rest expensive again.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from app.timeutil import fmt_local, local_now, utcnow
 log = logging.getLogger(__name__)
 
 MAX_NOTES_CHARS = 12_000
+# Notes the coach rewrites often. They go in the live part so an edit does not reset the cache.
+LIVE_NOTES = {"/memories/punchlines.md", "/memories/used-bits.md"}
 
 ORIENTATION_GUIDE = {
     "about_you": "About them: what to call them, time zone (save it with update_settings), work or study, what a normal day looks like.",
@@ -103,11 +109,12 @@ def clear_calendar_cache() -> None:
     _calendar_cache.clear()
 
 
-async def build_context(db: AsyncSession, settings: Settings) -> str:
+async def build_context(db: AsyncSession, settings: Settings) -> tuple[str, str]:
+    """Returns (steady, live)."""
     tz = settings.timezone
     now_local = local_now(tz)
+    live: list[str] = [f"Now: {now_local.strftime('%A %Y-%m-%d %H:%M')} ({tz})."]
     parts: list[str] = [
-        f"Now: {now_local.strftime('%A %Y-%m-%d %H:%M')} ({tz}).",
         f"Settings: quiet hours {settings.quiet_start}-{settings.quiet_end}; check-ins {settings.checkins_min}-{settings.checkins_max} per day "
         f"between {settings.checkin_window_start} and {settings.checkin_window_end}; {settings.followups} follow-ups; voice replies '{settings.voice_mode}'; "
         f"proactive messages {'PAUSED by the user' if settings.paused else 'on'}.",
@@ -125,15 +132,19 @@ async def build_context(db: AsyncSession, settings: Settings) -> str:
     # Memory notes
     notes = await memory_store.all_notes(db)
     if notes:
-        blob, used = [], 0
+        blob, live_blob, used = [], [], 0
         for note in notes:
             chunk = f"--- {note.path} ---\n{note.content.strip()}"
+            target = live_blob if note.path in LIVE_NOTES else blob
             if used + len(chunk) > MAX_NOTES_CHARS:
-                blob.append(f"--- {note.path} --- (not shown, view it with the memory tool)")
+                target.append(f"--- {note.path} --- (not shown, view it with the memory tool)")
                 continue
-            blob.append(chunk)
+            target.append(chunk)
             used += len(chunk)
-        parts.append("Memory notes:\n" + "\n".join(blob))
+        if blob:
+            parts.append("Memory notes:\n" + "\n".join(blob))
+        if live_blob:
+            live.append("Memory notes you update often:\n" + "\n".join(live_blob))
     else:
         parts.append("Memory notes: none yet.")
 
@@ -158,7 +169,7 @@ async def build_context(db: AsyncSession, settings: Settings) -> str:
 
     # Commitments
     open_c = list((await db.execute(select(Commitment).where(Commitment.outcome.is_(None)).order_by(Commitment.due_at).limit(10))).scalars())
-    parts.append("Open commitments:\n" + ("\n".join(f"#{c.id} {fmt_local(c.due_at, tz)}: {c.plan}" for c in open_c) if open_c else "none"))
+    live.append("Open commitments:\n" + ("\n".join(f"#{c.id} {fmt_local(c.due_at, tz)}: {c.plan}" for c in open_c) if open_c else "none"))
 
     # Habits
     habits = list((await db.execute(select(Habit).where(Habit.state != "retired").order_by(Habit.id))).scalars())
@@ -182,12 +193,12 @@ async def build_context(db: AsyncSession, settings: Settings) -> str:
         select(Reminder).where(Reminder.status == "pending", Reminder.kind.in_(["reminder", "commitment", "checkin", "weekly_review"])).order_by(Reminder.due_at).limit(8)
     )).scalars())
     if upcoming:
-        parts.append("Upcoming scheduled messages:\n" + "\n".join(f"#{r.id} {fmt_local(r.due_at, tz)} [{r.kind}] {r.text[:100]}" for r in upcoming))
+        live.append("Upcoming scheduled messages:\n" + "\n".join(f"#{r.id} {fmt_local(r.due_at, tz)} [{r.kind}] {r.text[:100]}" for r in upcoming))
 
     # Due topics
     topics = await due_topics(db, settings)
     if topics:
-        parts.append("Due to bring up (when it fits; at most one or two at a time):\n" + "\n".join("- " + t.split(" ", 1)[1] for t in topics))
+        live.append("Due to bring up (when it fits; at most one or two at a time):\n" + "\n".join("- " + t.split(" ", 1)[1] for t in topics))
 
     # Summaries
     dailies = list((await db.execute(select(Summary).where(Summary.kind == "daily").order_by(Summary.period_start.desc()).limit(3))).scalars())
@@ -197,5 +208,5 @@ async def build_context(db: AsyncSession, settings: Settings) -> str:
     if dailies:
         parts.append("Recent daily summaries:\n" + "\n".join(f"[{d.period_start}] {d.text}" for d in reversed(dailies)))
 
-    parts.append(await calendar_block(db, settings))
-    return "\n\n".join(parts)
+    live.append(await calendar_block(db, settings))
+    return "\n\n".join(parts), "\n\n".join(live)

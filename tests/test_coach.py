@@ -38,11 +38,13 @@ async def test_turn_runs_tools_and_saves(with_chat, fake_claude):
     assert first["fallbacks"] == "default"
     assert first["betas"] == ["server-side-fallback-2026-07-01"]
     assert first["output_config"] == {"effort": "low"}
-    assert first["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert first["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert first["system"][1]["cache_control"] == {"type": "ephemeral"}  # longer-lived marks must come first
     assert "Current context" in first["system"][1]["text"]
     assert first["tools"] is second["tools"]  # same list object every request: cache-friendly
     assert first["tools"][0] == {"type": "memory_20250818", "name": "memory"}
-    assert first["messages"][-1] == {"role": "user", "content": "I want to finally do my taxes"}
+    assert first["messages"][-2]["role"] == "user" and first["messages"][-2]["content"][0]["text"] == "I want to finally do my taxes"
+    assert first["messages"][-1]["role"] == "system" and "Now: " in first["messages"][-1]["content"]
     # within a turn the history is append-only and the tool result follows the tool call
     assert second["messages"][: len(first["messages"])] == first["messages"]
     assert second["messages"][-2]["role"] == "assistant"
@@ -64,7 +66,7 @@ async def test_scheduler_trigger_uses_system_message(with_chat, fake_claude):
     assert result.text.startswith("Hey!")
     msgs = calls.calls[0]["messages"]
     assert msgs[-2]["role"] == "user" and "scheduler" in msgs[-2]["content"]
-    assert msgs[-1] == {"role": "system", "content": "Scheduled check-in."}
+    assert msgs[-1]["role"] == "system" and msgs[-1]["content"].endswith("Scheduled check-in.")
 
 
 async def test_skip_sentinel(with_chat, fake_claude):
@@ -102,8 +104,66 @@ async def test_buffer_starts_with_user_and_marks_voice(with_chat, fake_claude):
     assert msgs[0]["role"] == "user"
     assert all("old stuff" not in str(m["content"]) for m in msgs)
     assert msgs[1]["content"].startswith("(sent proactively)")
-    assert msgs[-2]["content"] == "(spoken) I went for a walk"
-    assert msgs[-1]["role"] == "system"
+    assert msgs[-2]["content"][0]["text"] == "(spoken) I went for a walk"
+    assert msgs[-1]["role"] == "system" and "read aloud" in msgs[-1]["content"]
+
+
+def _plain(messages):
+    """Messages as (role, text), so a cache mark makes no difference, like on the real API."""
+    return [(m["role"], m["content"] if isinstance(m["content"], str) else m["content"][0].get("text")) for m in messages]
+
+
+async def test_next_turn_starts_the_same_so_the_cache_is_reused(with_chat, fake_claude):
+    """Only an unchanged beginning is billed at the cached price, so nothing that changes every turn may come early."""
+    await _tool("memory", {"command": "create", "path": "/memories/profile.md", "file_text": "Works from home."})
+    calls = fake_claude([text_message("Which one first?"), text_message("Good pick.")])
+    await engine.run_turn(user_text="Dishes and an email")
+    # things that change all the time: a new reminder and the joke notes
+    await _tool("set_reminder", {"text": "email", "due_at": (utcnow() + timedelta(days=1)).isoformat(timespec="minutes")})
+    await _tool("memory", {"command": "create", "path": "/memories/used-bits.md", "file_text": "sponge with a plan"})
+    await engine.run_turn(user_text="The email")
+    first, second = calls.calls
+    assert first["system"] == second["system"] and "Works from home." in second["system"][1]["text"]
+    marked = first["messages"][:-1]  # everything up to the cache mark on the last chat message
+    assert "cache_control" in marked[-1]["content"][0]
+    assert _plain(second["messages"])[: len(marked)] == _plain(marked)
+    assert "sponge with a plan" in second["messages"][-1]["content"]
+    marks = str([second["system"], second["messages"]]).count("cache_control") + ("cache_control" in second)
+    assert marks <= 4  # the API's limit
+
+
+async def test_old_messages_drop_out_in_blocks(with_chat):
+    starts, sizes = [], []
+    async with dbmod.session() as db:
+        for i in range(1, 121):
+            db.add(RecentMessage(role="user" if i % 2 else "assistant", text=f"m{i}"))
+            await db.flush()
+            history = [m for m in await engine._history(db) if m["content"].startswith("m")]
+            assert history[-1]["content"] == f"m{i}"
+            if i > 50:
+                starts.append(history[0]["content"])
+                sizes.append(len(history))
+    assert min(sizes) >= engine.BUFFER_MESSAGES and max(sizes) < engine.BUFFER_MESSAGES + engine.BUFFER_STEP
+    assert len(set(starts)) <= 6  # over 70 messages the beginning moved only a few times
+
+
+async def test_one_hour_cache_saves_are_counted_at_their_price(with_chat):
+    message = text_message("hi").model_dump()
+    message["usage"].update(cache_creation_input_tokens=1500, cache_creation={"ephemeral_1h_input_tokens": 1000, "ephemeral_5m_input_tokens": 500})
+    await engine.record_usage(type(text_message("hi")).model_validate(message))
+    async with dbmod.session() as db:
+        row = (await db.execute(select(UsageDaily))).scalars().one()
+        assert row.cache_write_tokens == 500 + 1600
+
+
+async def test_cost_report_shows_recent_days(with_chat):
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+        today = to_local(utcnow(), settings.timezone).date()
+        db.add(UsageDaily(day=today, requests=10, input_tokens=100_000, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0))
+        await db.commit()
+    text = await handlers.cost_report()
+    assert "10 AI requests, about $0.20" in text and "$0.20 for 10 requests (2.0 cents each)" in text
 
 
 # ---------------------------------------------------------------- goals, commitments, habits

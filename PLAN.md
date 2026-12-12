@@ -323,7 +323,7 @@ Phases 1 to 3 give you the core. Voice can move earlier if you want it sooner. I
 | Item | Estimate |
 |---|---|
 | Railway (service + Postgres) | around $5 to $10 a month |
-| Claude API on `claude-sonnet-5-5` ($2 in / $10 out per million tokens) | roughly 1 to 2 cents per message, so about $15 to $30 a month at 50 messages a day |
+| Claude API on `claude-sonnet-5-5` ($2 in / $10 out per million tokens) | roughly 1.5 to 3 cents per message, so about $20 to $45 a month at 50 messages a day |
 | Speech to text and text to speech | a few dollars a month at a few minutes of voice a day |
 | Telegram, Google Calendar | free |
 

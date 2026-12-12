@@ -211,21 +211,28 @@ async def cost_report() -> str:
         today = local_now(settings.timezone).date()
         rows = list((await db.execute(select(UsageDaily).where(UsageDaily.day >= today.replace(day=1)))).scalars())
     totals = {"requests": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    usd = 0.0
+    daily = []
     for row in rows:
         totals["requests"] += row.requests
         totals["input"] += row.input_tokens
         totals["output"] += row.output_tokens
         totals["cache_read"] += row.cache_read_tokens
         totals["cache_write"] += row.cache_write_tokens
-    usd = (
-        totals["input"] * config.price_input
-        + totals["output"] * config.price_output
-        + totals["cache_read"] * config.price_cache_read
-        + totals["cache_write"] * config.price_cache_write
-    ) / 1_000_000
+        day_usd = (
+            row.input_tokens * config.price_input
+            + row.output_tokens * config.price_output
+            + row.cache_read_tokens * config.price_cache_read
+            + row.cache_write_tokens * config.price_cache_write
+        ) / 1_000_000
+        usd += day_usd
+        if row.requests:
+            daily.append((row.day, f"{row.day:%d %b}: ${day_usd:.2f} for {row.requests} requests ({100 * day_usd / row.requests:.1f} cents each)"))
+    recent = "".join(line + "\n" for _, line in sorted(daily)[-7:])
     return (
         f"This month: {totals['requests']} AI requests, about ${usd:.2f} for Claude ({config.claude_model}).\n"
-        f"Tokens: {totals['input']:,} in, {totals['output']:,} out, {totals['cache_read']:,} from cache.\n"
+        f"Tokens: {totals['input']:,} in, {totals['output']:,} out, {totals['cache_read']:,} from cache, {totals['cache_write']:,} saved to cache.\n"
+        f"{recent}"
         "This is an estimate; the Claude Console shows the real bill. Voice and Railway are billed separately."
     )
 
