@@ -329,7 +329,7 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
             "Morning brief. Write one short message (about 60 to 120 words) that gets them oriented for today:\n"
             "- the weather in one line, with what it means for them (umbrella, jacket, a good window for a walk);\n"
             "- today's appointments with their times, in order;\n"
-            "- today's tasks and commitments. For reminders and commitments whose time you picked yourself, name the task but never the time;\n"
+            "- today's tasks and commitments. For reminders and commitments whose time you picked yourself, name the task but not the time, unless their preferences say they want times;\n"
             "- end with the one thing to start with, or a light question about it.\n"
             "Plain text; a short list is fine here. Skip empty parts rather than saying 'nothing'; on an empty day, say it's open and suggest one small thing from their goals. "
             "If no weather place is saved, end by asking which town they're in instead. Your personality can show in one line, not more.\n\n"
