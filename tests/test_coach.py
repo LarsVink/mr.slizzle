@@ -401,3 +401,28 @@ async def test_handlers_ignore_strangers_and_dedupe(database, fake_claude, monke
         assert (await dbmod.get_settings(db)).paused is True
     await handlers.handle_update({"update_id": 4, "message": {"from": {"id": 42}, "chat": {"id": 555}, "text": "/forget everything yes"}})
     assert "deleted" in sent[-1]
+
+
+async def test_check_back_stays_quiet_when_already_done(with_chat, fake_claude, monkeypatch):
+    calls = fake_claude([text_message("Is the laundry hung up yet?"), text_message("[[SKIP]]")])
+    sent = []
+
+    async def deliver(text, kind):
+        sent.append(text)
+        return True
+
+    due = await _at_local(16, 0)
+    monkeypatch.setattr(scheduler, "utcnow", lambda: due)
+    async with dbmod.session() as db:
+        await dbmod.kv_set(db, "nightly_date", "2026-12-11")
+        for i in range(2):
+            db.add(Reminder(kind="reminder", due_at=due + timedelta(seconds=i), text="Laundry went into the washer. Ask if it's hung up yet."))
+        await db.commit()
+    assert await scheduler.tick(deliver, now=due) == ["sent"]
+    assert await scheduler.tick(deliver, now=due + timedelta(seconds=1)) == ["skipped by coach"]
+    assert sent == ["Is the laundry hung up yet?"]
+    request = str(calls.calls[0])
+    assert "Laundry went into the washer" in request and "already done, reply with [[SKIP]]" in request
+    async with dbmod.session() as db:
+        followups = (await db.execute(select(Reminder).where(Reminder.kind == "followup"))).scalars().all()
+        assert len(followups) == 1  # only the delivered one is followed up

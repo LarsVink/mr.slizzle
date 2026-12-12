@@ -667,7 +667,7 @@ TOOL_DEFINITIONS: list[dict] = [
     _tool("list_habits", "List habits with state, last done time and gap history.", {}),
     _tool(
         "set_reminder",
-        "Set a reminder message for later. follow_up=true means up to 3 gentle follow-ups if the user does not answer.",
+        "Set a reminder message for later. Also use it, without being asked, to check back on something the user started or announced that has a later step (laundry in the washer: ask if it is hung up). follow_up=true means up to 3 gentle follow-ups if the user does not answer.",
         {"text": S, "due_at": WHEN, "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly"]}, "follow_up": B},
         ["text", "due_at"],
     ),

@@ -371,7 +371,11 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
             f"Commitment check: {reminder.text}\nAsk briefly how it went. When they answer, record the outcome. "
             "If the outcome is already recorded or clear from the conversation, reply with [[SKIP]]."
         )
-    return f"Reminder due: {reminder.text}\nWrite the reminder message. Short, warm, with the first tiny action if there is one."
+    return (
+        f"Reminder due: {reminder.text}\nWrite the reminder message. Short, warm, with the first tiny action if there is one. "
+        "If it is a check-back on something they started, ask lightly whether the next step is done. "
+        "If the conversation clearly shows it is already done, reply with [[SKIP]]."
+    )
 
 
 def _next_repeat(due: datetime, repeat: str, tz: str) -> datetime | None:
