@@ -79,6 +79,9 @@ class Config:
     google_client_id: str | None = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
     google_client_secret: str | None = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))
 
+    # Phone app notifications (Firebase service account key, as JSON)
+    firebase_service_account: str | None = field(default_factory=lambda: _env("FIREBASE_SERVICE_ACCOUNT"))
+
     # Storage and web
     database_url: str = field(default_factory=_database_url)
     token_encryption_key: str | None = field(default_factory=lambda: _env("TOKEN_ENCRYPTION_KEY"))

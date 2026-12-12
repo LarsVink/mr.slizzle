@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app import db as dbmod
-from app import gcal, scheduler, telegram_api, voice
+from app import gcal, mobile_api, scheduler, telegram_api, voice
 from app.coach import engine
 from app.config import config
 from app.delivery import send_reply
@@ -41,6 +41,7 @@ HELP_TEXT = (
     "Commands:\n"
     "/orientation - redo the getting-to-know-you intake\n"
     "/calendar - connect Google Calendar\n"
+    "/app - connect the phone app (/app off disconnects it)\n"
     "/voice spoken|always|never - when I answer with voice\n"
     "/pause and /resume - stop or restart check-ins and reminders\n"
     "/cost - AI cost so far this month\n"
@@ -187,6 +188,15 @@ async def handle_command(chat_id: int, text: str) -> bool:
             await telegram_api.send_message(chat_id, str(exc))
             return True
         await telegram_api.send_message(chat_id, f"Open this link to connect Google Calendar (it works once):\n{url}")
+        return True
+
+    if command == "/app":
+        if args and args[0].lower() == "off":
+            count = await mobile_api.disconnect_all()
+            await telegram_api.send_message(chat_id, "The app is disconnected." if count else "No phone was connected.")
+            return True
+        code = await mobile_api.new_pairing_code()
+        await telegram_api.send_message(chat_id, f"Type this code in the app:\n\n{code}\n\nIt works once, for {mobile_api.CODE_MINUTES} minutes. Don't share it: whoever has it can read this chat.")
         return True
 
     if command == "/cost":

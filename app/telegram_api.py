@@ -108,6 +108,7 @@ async def set_commands() -> None:
         {"command": "voice", "description": "Voice replies: spoken, always or never"},
         {"command": "pause", "description": "Pause all check-ins and reminders"},
         {"command": "resume", "description": "Turn check-ins and reminders back on"},
+        {"command": "app", "description": "Connect the phone app"},
         {"command": "cost", "description": "AI cost so far this month"},
         {"command": "export", "description": "Get all your data as a file"},
         {"command": "forget", "description": "Delete your data"},

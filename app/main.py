@@ -12,7 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app import db as dbmod
-from app import gcal, handlers, scheduler, telegram_api
+from app import gcal, handlers, mobile_api, scheduler, telegram_api
 from app.coach import context as ctxmod
 from app.config import config
 from app.delivery import alert, deliver_proactive
@@ -54,6 +54,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(mobile_api.router)
 
 
 _PAGE = """<!DOCTYPE html>

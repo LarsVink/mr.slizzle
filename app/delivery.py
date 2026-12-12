@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from app import db as dbmod
-from app import telegram_api, voice
+from app import push, telegram_api, voice
 from app.config import config
 
 log = logging.getLogger(__name__)
@@ -35,12 +35,13 @@ async def deliver_proactive(text: str, kind: str) -> bool:
         chat_id, voice_mode = settings.chat_id, settings.voice_mode
     if chat_id is None:
         return False
+    on_phone = await push.send(text, kind)
     try:
         await send_reply(chat_id, text, voice_mode=voice_mode, user_spoke=False)
         return True
     except Exception:
         log.exception("could not deliver %s message", kind)
-        return False
+        return on_phone > 0
 
 
 async def alert(text: str) -> None:

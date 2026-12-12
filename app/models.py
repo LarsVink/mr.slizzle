@@ -226,6 +226,20 @@ class CalendarAuth(Base):
     connected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class AppDevice(Base):
+    """A phone with the app. Only a hash of its key is stored."""
+
+    __tablename__ = "app_devices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(80), default="Phone")
+    platform: Mapped[str] = mapped_column(String(16), default="")
+    push_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class ProcessedUpdate(Base):
     """Telegram update ids already handled, so a resent update is not answered twice."""
 

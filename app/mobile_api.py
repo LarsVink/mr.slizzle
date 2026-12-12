@@ -1,0 +1,241 @@
+"""The private API for the phone app.
+
+The app talks to the same coach as Telegram: same memory, goals, reminders and chat.
+Connecting a phone: the owner sends /app in Telegram, gets a one-time code, and types it in the
+app. The app then gets its own long random key. Only a hash of that key is stored here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import secrets
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select
+
+from app import db as dbmod
+from app import gcal, scheduler
+from app.coach import engine
+from app.models import AppDevice, Commitment, Goal, Habit, HabitLapse, RecentMessage, Reminder, Step
+from app.timeutil import fmt_local, local_dt, local_now, parse_hhmm, to_utc, utcnow
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/api")
+
+CODE_KEY = "app_pairing"
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes such as 0/O or 1/I/L
+CODE_LENGTH = 8
+CODE_MINUTES = 10
+CODE_TRIES = 5
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+# ------------------------------------------------------------------ connecting a phone
+
+
+async def new_pairing_code() -> str:
+    """A one-time code for the app. A new one replaces the old one."""
+    code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+    data = {"hash": _hash(code), "expires": (utcnow() + timedelta(minutes=CODE_MINUTES)).isoformat(), "tries": 0}
+    async with dbmod.session() as db:
+        await dbmod.kv_set(db, CODE_KEY, json.dumps(data))
+        await db.commit()
+    return f"{code[:4]}-{code[4:]}"
+
+
+async def disconnect_all() -> int:
+    async with dbmod.session() as db:
+        count = (await db.execute(select(func.count()).select_from(AppDevice))).scalar() or 0
+        await db.execute(delete(AppDevice))
+        await dbmod.kv_set(db, CODE_KEY, "")
+        await db.commit()
+    return count
+
+
+class PairIn(BaseModel):
+    code: str = Field(max_length=40)
+    name: str = Field(default="Phone", max_length=80)
+    platform: str = Field(default="", max_length=16)
+
+
+_pair_lock = asyncio.Lock()
+
+
+@router.post("/pair")
+async def pair(body: PairIn):
+    code = "".join(c for c in body.code.upper() if c.isalnum())
+    async with _pair_lock, dbmod.session() as db:
+        raw = await dbmod.kv_get(db, CODE_KEY)
+        data = json.loads(raw) if raw else None
+        if not data or datetime.fromisoformat(data["expires"]) < utcnow():
+            raise HTTPException(403, "That code has expired. Send /app to Mr. Slizzle in Telegram for a new one.")
+        if not secrets.compare_digest(_hash(code), data["hash"]):
+            data["tries"] += 1
+            await dbmod.kv_set(db, CODE_KEY, json.dumps(data) if data["tries"] < CODE_TRIES else "")
+            await db.commit()
+            raise HTTPException(403, "That code doesn't match. Check it and try again.")
+        token = secrets.token_urlsafe(32)
+        db.add(AppDevice(token_hash=_hash(token), name=body.name or "Phone", platform=body.platform))
+        await dbmod.kv_set(db, CODE_KEY, "")
+        await db.commit()
+    log.info("a phone was connected")
+    return {"token": token}
+
+
+async def current_device(authorization: str = Header(default="")) -> int:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() == "bearer" and token:
+        async with dbmod.session() as db:
+            device = (await db.execute(select(AppDevice).where(AppDevice.token_hash == _hash(token)))).scalars().first()
+            if device:
+                if utcnow() - device.last_seen_at > timedelta(minutes=10):
+                    device.last_seen_at = utcnow()
+                    await db.commit()
+                return device.id
+    raise HTTPException(401, "This phone isn't connected.")
+
+
+@router.delete("/device")
+async def disconnect(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        await db.execute(delete(AppDevice).where(AppDevice.id == device_id))
+        await db.commit()
+    return {"ok": True}
+
+
+class PushIn(BaseModel):
+    push_token: str = Field(max_length=4096)
+
+
+@router.put("/push-token")
+async def save_push_token(body: PushIn, device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        device = await db.get(AppDevice, device_id)
+        device.push_token = body.push_token or None
+        await db.commit()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ chat
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    spoken: bool = False
+    # Made up by the app for each message, so a repeated request isn't answered twice.
+    client_id: str = Field(min_length=8, max_length=64)
+
+
+_turns: dict[str, asyncio.Task] = {}
+
+
+async def _answer(text: str, spoken: bool) -> str:
+    turn = await engine.run_turn(user_text=text, voice=spoken)
+    if turn.notes.get("replan_checkins"):
+        await scheduler.replan_today()
+    return turn.text
+
+
+@router.get("/messages")
+async def messages(after: int = 0, device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        rows = list((await db.execute(
+            select(RecentMessage).where(RecentMessage.id > after).order_by(RecentMessage.id.desc()).limit(100)
+        )).scalars())
+    return {"messages": [
+        {"id": r.id, "role": r.role, "text": r.text, "proactive": r.kind == "proactive", "at": r.created_at.isoformat() + "Z"}
+        for r in reversed(rows)
+    ]}
+
+
+@router.post("/messages")
+async def send(body: MessageIn, device_id: int = Depends(current_device)):
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(422, "The message is empty.")
+    key = f"{device_id}:{body.client_id}"
+    task = _turns.get(key)
+    if task is None:
+        # Its own task: the answer is finished and saved even if the phone loses the connection.
+        task = _turns[key] = asyncio.create_task(_answer(text, body.spoken))
+        for old in list(_turns)[:-50]:
+            if _turns[old].done():
+                del _turns[old]
+    try:
+        return {"text": await asyncio.shield(task)}
+    except Exception:
+        log.exception("app message failed")
+        _turns.pop(key, None)
+        raise HTTPException(502, "Something went wrong on my side. Give it a minute and try again.")
+
+
+# ------------------------------------------------------------------ what he keeps track of
+
+
+def _days(delta: timedelta) -> int:
+    return max(1, round(delta.total_seconds() / 86400))
+
+
+def habit_detail(habit: Habit, lapses: list[HabitLapse]) -> str:
+    """One line on how the habit is going: about coming back, never about streaks. Lapses are newest first."""
+    if habit.state == "paused":
+        return "Paused"
+    if habit.state == "lapsed":
+        return f"Ready when you are: {habit.smallest_version}" if habit.smallest_version else "Ready when you are"
+    ended = [x for x in lapses if x.ended_at]
+    if ended:
+        days = _days(ended[0].ended_at - ended[0].started_at)
+        text = f"Back after {days} day{'s' if days != 1 else ''}."
+        if len(ended) > 1:
+            text += f" Last time it took {_days(ended[1].ended_at - ended[1].started_at)}."
+        return text
+    return habit.cue or f"{habit.times_per_week} times a week"
+
+
+@router.get("/tracking")
+async def tracking(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+        tz = settings.timezone
+        today = local_now(tz).date()
+        start = to_utc(local_dt(today, parse_hhmm("00:00"), tz), tz)
+        end = to_utc(local_dt(today + timedelta(days=1), parse_hhmm("00:00"), tz), tz)
+        items = []
+        try:
+            for event in await gcal.list_events(db, start, end):
+                begins, ends = gcal.event_bounds_utc(event)
+                when = f"{fmt_local(begins, tz, with_date=False)} to {fmt_local(ends, tz, with_date=False)}" if begins and ends else "All day"
+                items.append({"kind": "event", "title": event.get("summary", "(no title)"), "detail": when})
+        except gcal.NotConnected:
+            pass
+        except Exception:
+            log.exception("calendar read for the app failed")
+        open_today = (await db.execute(
+            select(Commitment).where(Commitment.outcome.is_(None), Commitment.due_at < end).order_by(Commitment.due_at.desc()).limit(8)
+        )).scalars()
+        # No times here: he picks them himself, and people would rather not see when a nudge is coming.
+        items += [{"kind": "task", "title": c.plan, "detail": "Today" if c.due_at >= start else "Still open"} for c in open_today]
+        waiting = (await db.execute(
+            select(func.count()).select_from(Reminder).where(Reminder.kind == "reminder", Reminder.status == "pending", Reminder.due_at >= start, Reminder.due_at < end)
+        )).scalar() or 0
+        if waiting:
+            items.append({"kind": "reminder", "title": f"{waiting} reminder{'s' if waiting != 1 else ''}", "detail": "I'll bring it up later" if waiting == 1 else "I'll bring them up later"})
+
+        goals = []
+        for goal in (await db.execute(select(Goal).where(Goal.status == "active").order_by(Goal.created_at))).scalars():
+            step = (await db.execute(select(Step).where(Step.goal_id == goal.id, Step.status == "open").order_by(Step.created_at).limit(1))).scalars().first()
+            goals.append({"title": goal.title, "detail": f"Next: {step.text}" if step else "No next step yet"})
+
+        habits = []
+        for habit in (await db.execute(select(Habit).where(Habit.state != "retired").order_by(Habit.id))).scalars():
+            lapses = list((await db.execute(select(HabitLapse).where(HabitLapse.habit_id == habit.id).order_by(HabitLapse.started_at.desc()).limit(3))).scalars())
+            habits.append({"title": habit.name, "detail": habit_detail(habit, lapses), "state": habit.state})
+    return {"today": items, "goals": goals, "habits": habits, "paused": settings.paused}
