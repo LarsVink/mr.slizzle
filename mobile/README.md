@@ -28,6 +28,11 @@ Needs Node 22, Android Studio and its SDK.
 The file to install is `android/app/build/outputs/apk/release/app-release.apk`. Such a local build is
 signed with a shared test key: fine for your own phone, not for the Play Store.
 
+On Windows the build can fail with "Filename longer than 260 characters". Copy this folder to a short
+path such as `D:/app`, and let CMake use ninja 1.12 or newer (`-DCMAKE_MAKE_PROGRAM=...`); the one in
+the Android SDK can't handle long paths. `-PreactNativeArchitectures=arm64-v8a` builds for real phones
+only and is much faster. `-Pandroid.ndkVersion=...` uses an NDK you already have.
+
 iPhone builds use `npx expo prebuild -p ios` and need a Mac, or Expo's build service.
 
 ## Notifications
