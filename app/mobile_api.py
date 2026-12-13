@@ -214,7 +214,7 @@ class MessageIn(BaseModel):
 _turns: dict[str, asyncio.Task] = {}
 
 
-async def _answer(text: str, spoken: bool) -> str:
+async def _answer(text: str, spoken: bool) -> dict:
     back = await limits.touch()
     refusal = await limits.count_message()
     if refusal:
@@ -222,13 +222,13 @@ async def _answer(text: str, spoken: bool) -> str:
             await engine.add_message(db, "user", text, voice=spoken)
             await engine.add_message(db, "assistant", refusal)
             await db.commit()
-        return refusal
+        return {"text": refusal, "replies": []}
     if back:
         await scheduler.start_user()
     turn = await engine.run_turn(user_text=text, voice=spoken)
     if turn.notes.get("replan_checkins"):
         await scheduler.replan_today()
-    return turn.text
+    return {"text": turn.text, "replies": turn.replies}
 
 
 @router.get("/messages")
@@ -238,7 +238,7 @@ async def messages(after: int = 0, device_id: int = Depends(current_device)):
             select(RecentMessage).where(RecentMessage.id > after).order_by(RecentMessage.id.desc()).limit(100)
         )).scalars())
     return {"messages": [
-        {"id": r.id, "role": r.role, "text": r.text, "proactive": r.kind == "proactive", "at": r.created_at.isoformat() + "Z"}
+        {"id": r.id, "role": r.role, "text": r.text, "proactive": r.kind == "proactive", "at": r.created_at.isoformat() + "Z", "replies": r.replies or []}
         for r in reversed(rows)
     ]}
 
@@ -257,7 +257,7 @@ async def send(body: MessageIn, device_id: int = Depends(current_device)):
             if _turns[old].done():
                 del _turns[old]
     try:
-        return {"text": await asyncio.shield(task)}
+        return await asyncio.shield(task)
     except Exception:
         log.exception("app message failed")
         _turns.pop(key, None)

@@ -179,7 +179,7 @@ async def test_every_request_to_the_database_names_the_user(client, fake_claude,
     with tenant.as_user(await _user_id("ann")):
         await _fill("apple")
 
-    async def sent(text, kind):
+    async def sent(text, kind, options=()):
         return 1
 
     monkeypatch.setattr(push, "send", sent)
@@ -379,7 +379,7 @@ async def test_one_users_trouble_does_not_stop_the_others(client, fake_claude):
     fake_claude([answer, answer])
     got = []
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         got.append((tenant.current(), text))
         return True
 

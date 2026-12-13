@@ -23,7 +23,7 @@ import anthropic
 from sqlalchemy import select, update
 
 from app import db as dbmod
-from app import limits, tenant
+from app import limits, replies, tenant
 from app.coach import context as ctxmod
 from app.coach import skills
 from app.coach.tools import TOOL_DEFINITIONS, ToolContext, describe_args, run_tool
@@ -83,6 +83,7 @@ def set_client(client: Any) -> None:
 @dataclass
 class TurnResult:
     text: str = ""
+    replies: list[str] = field(default_factory=list)  # answers to tap
     skipped: bool = False
     notes: dict[str, Any] = field(default_factory=dict)
     tool_calls: list[str] = field(default_factory=list)
@@ -149,10 +150,10 @@ def _block_to_param(block) -> dict:
     return block.to_dict(exclude_none=True) if hasattr(block, "to_dict") else dict(block)
 
 
-async def add_message(db, role: str, text: str, *, voice: bool = False, kind: str = "chat") -> None:
+async def add_message(db, role: str, text: str, *, voice: bool = False, kind: str = "chat", options: list[str] | None = None) -> None:
     """Save a chat message for the current user. Call it inside their turn, or before they have one."""
     last = (await db.execute(select(RecentMessage.seq).order_by(RecentMessage.seq.desc()).limit(1))).scalar() or 0
-    db.add(RecentMessage(role=role, text=text, voice=voice, kind=kind, seq=last + 1))
+    db.add(RecentMessage(role=role, text=text, voice=voice, kind=kind, seq=last + 1, replies=options or []))
     await db.flush()
 
 
@@ -169,8 +170,10 @@ async def _history(db) -> list[dict]:
         text = row.text
         if row.role == "user" and row.voice:
             text = "(spoken) " + text
-        if row.role == "assistant" and row.kind == "proactive":
-            text = "(sent proactively) " + text
+        if row.role == "assistant":
+            text = replies.join(text, row.replies)
+            if row.kind == "proactive":
+                text = "(sent proactively) " + text
         messages.append({"role": row.role, "content": text})
     if messages and messages[0]["role"] != "user":
         messages.insert(0, {"role": "user", "content": "(Earlier conversation is covered by the summaries in the context.)"})
@@ -262,11 +265,13 @@ async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, 
             result.notes = tool_ctx.notes
             return result
 
+        text, result.replies = replies.split(text)
         if not text:
+            result.replies = []
             text = "Sorry, I lost my train of thought there. Could you say that again?"
         text = text.replace(SKIP, "").strip()
 
-        await add_message(db, "assistant", text, kind="proactive" if trigger else "chat")
+        await add_message(db, "assistant", text, kind="proactive" if trigger else "chat", options=result.replies)
         await db.commit()
     for response in responses:
         await record_usage(response)

@@ -20,8 +20,8 @@ const arrived = (p: Pending, messages: Message[]) =>
   messages.some((m) => m.role === 'user' && m.text === p.text && Date.parse(m.at) > p.sentAt - 60_000);
 
 /** Home and chat are one screen: press him and he moves to the top of the conversation. */
-export function Talk({ onList, onDisconnected }: { onList: () => void; onDisconnected: () => void }) {
-  const [chatting, setChatting] = useState(false);
+export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: number; onOpened: () => void; onList: () => void; onDisconnected: () => void }) {
+  const [chatting, setChatting] = useState(opened > 0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [talking, setTalking] = useState(false);
@@ -73,6 +73,14 @@ export function Talk({ onList, onDisconnected }: { onList: () => void; onDisconn
     };
   }, [refresh]);
 
+  // A notification was tapped: show what he said.
+  useEffect(() => {
+    if (!opened) return;
+    setChatting(true);
+    void refresh();
+    onOpened();
+  }, [opened, onOpened, refresh]);
+
   const send = useCallback(
     async (text: string, spoken: boolean, retryId?: string) => {
       const id = retryId ?? newClientId();
@@ -81,13 +89,13 @@ export function Talk({ onList, onDisconnected }: { onList: () => void; onDisconn
       const sentAt = Date.now();
       setPending({ id, text, spoken, failed: false, sentAt });
       try {
-        const reply = await sendMessage(text, id, spoken);
+        const { text: reply, replies } = await sendMessage(text, id, spoken);
         const stamp = Date.now();
         const at = new Date().toISOString();
         setMessages((old) => [
           ...old,
           { id: stamp, role: 'user', text, proactive: false, at },
-          { id: stamp + 1, role: 'assistant', text: reply, proactive: false, at },
+          { id: stamp + 1, role: 'assistant', text: reply, proactive: false, at, replies },
         ]);
         setPending(null);
         setTalking(true);
@@ -108,6 +116,8 @@ export function Talk({ onList, onDisconnected }: { onList: () => void; onDisconn
     setProblem,
   );
   const thinking = !!pending && !pending.failed;
+  const last = messages[messages.length - 1];
+  const replies = !pending && !voice.listening && last?.role === 'assistant' ? (last.replies ?? []) : [];
   const mood: Mood = voice.listening ? 'listening' : thinking ? 'thinking' : talking ? 'talking' : 'resting';
 
   const pressFace = () => {
@@ -198,6 +208,15 @@ export function Talk({ onList, onDisconnected }: { onList: () => void; onDisconn
             </Pressable>
           )}
           {voice.listening && !!voice.heard && <Bubble mine text={`${voice.heard} …`} />}
+          {replies.length > 0 && (
+            <View style={s.replies}>
+              {replies.map((reply) => (
+                <Pressable key={reply} onPress={() => void send(reply, false)} accessibilityRole="button" style={({ pressed: down }) => [s.reply, down && { opacity: 0.65 }]}>
+                  <Text style={type.label}>{reply}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
           {!!problem && (
             <Text style={type.small} accessibilityLiveRegion="polite">
               {problem}
@@ -297,6 +316,8 @@ const s = StyleSheet.create({
   thread: { flexGrow: 1, justifyContent: 'flex-end', gap: 18, paddingHorizontal: 24, paddingTop: 12, paddingBottom: 18 },
   mine: { alignSelf: 'flex-end', maxWidth: '86%', backgroundColor: color.paper, borderRadius: 26, borderBottomRightRadius: 8, paddingHorizontal: 18, paddingVertical: 12 },
   retry: { alignSelf: 'flex-end', backgroundColor: color.ink, borderRadius: 24, paddingHorizontal: 20, minHeight: 48, justifyContent: 'center' },
+  replies: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  reply: { backgroundColor: color.paper, borderRadius: 24, paddingHorizontal: 20, minHeight: 48, justifyContent: 'center' },
   face: { position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center' },
   corner: { position: 'absolute', top: 10, left: 20 },
   footer: { paddingHorizontal: 20, paddingBottom: 14 },

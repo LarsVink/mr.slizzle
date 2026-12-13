@@ -91,6 +91,7 @@ class RecentMessage(Owned, Base):
     text: Mapped[str] = mapped_column(Text)
     voice: Mapped[bool] = mapped_column(Boolean, default=False)
     kind: Mapped[str] = mapped_column(String(16), default="chat")  # "chat" or "proactive"
+    replies: Mapped[list] = mapped_column(JSON, default=list)  # answers to tap (app.replies)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 

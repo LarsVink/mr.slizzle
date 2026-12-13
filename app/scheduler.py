@@ -58,8 +58,8 @@ USERS_AT_ONCE = 5
 # Messages he starts himself. Guests don't get these after a long silence or when the day's budget is used up.
 OPTIONAL_KINDS = {"brief", "checkin", "weekly_review", "followup"}
 
-# deliver(text, kind) -> True when sent. Set by app.main.
-Sender = Callable[[str, str], Awaitable[bool]]
+# deliver(text, kind, quick replies) -> True when sent. Set by app.main.
+Sender = Callable[[str, str, list[str]], Awaitable[bool]]
 
 state = {"last_tick_at": None, "consecutive_failures": 0, "last_alert_at": None}
 
@@ -490,7 +490,7 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
                 await db.execute(update(Reminder).where(Reminder.chain_id == reminder.chain_id, Reminder.status == "pending").values(status="cancelled"))
             await db.commit()
             return "skipped by coach"
-        sent = await deliver(turn.text, reminder.kind)
+        sent = await deliver(turn.text, reminder.kind, turn.replies)
         if not sent:
             reminder.status = "pending"
             reminder.due_at = utcnow() + timedelta(minutes=5)

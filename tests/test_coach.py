@@ -286,7 +286,7 @@ async def test_checkin_follows_up_three_times_then_stops(with_chat, fake_claude,
     fake_claude([text_message(f"message {i}") for i in range(10)])
     sent = []
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         sent.append((kind, text))
         return True
 
@@ -320,7 +320,7 @@ async def test_followup_cancelled_when_user_answers(with_chat, fake_claude, monk
     fake_claude([text_message("check-in"), text_message("reply to user")])
     sent = []
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         sent.append(kind)
         return True
 
@@ -350,7 +350,7 @@ async def test_quiet_hours_move_reminders_and_drop_followups(with_chat, fake_cla
         db.add(Reminder(kind="followup", due_at=t, text="f", chain_id=99, followup_index=1))
         await db.commit()
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         raise AssertionError("nothing may be sent in quiet hours")
 
     out = await scheduler.tick(deliver, now=t)
@@ -371,7 +371,7 @@ async def test_paused_skips_but_keeps_repeats(with_chat, fake_claude):
         db.add(Reminder(kind="reminder", due_at=t, text="water plants", repeat="daily"))
         await db.commit()
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         raise AssertionError("paused")
 
     assert await scheduler.tick(deliver, now=t) == ["paused"]
@@ -412,7 +412,7 @@ async def test_checkin_brings_up_due_topics(with_chat, fake_claude, monkeypatch)
     await scheduler.detect_lapses(utcnow())
     t = await _at_local(10, 0)
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         return True
 
     async with dbmod.session() as db:
@@ -466,7 +466,7 @@ async def test_check_back_stays_quiet_when_already_done(with_chat, fake_claude, 
     calls = fake_claude([text_message("Is the laundry hung up yet?"), text_message("[[SKIP]]")])
     sent = []
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         sent.append(text)
         return True
 

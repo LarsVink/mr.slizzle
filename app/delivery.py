@@ -31,13 +31,13 @@ async def send_reply(chat_id: int, text: str, *, voice_mode: str, user_spoke: bo
             log.exception("voice reply failed; text was sent")
 
 
-async def deliver_proactive(text: str, kind: str) -> bool:
+async def deliver_proactive(text: str, kind: str, options: list[str] | None = None) -> bool:
     """Used by the scheduler. Proactive messages are text unless voice replies are set to 'always'."""
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
         chat_id, voice_mode = settings.chat_id, settings.voice_mode
         has_phone = (await db.execute(select(AppDevice.id).limit(1))).first() is not None
-    on_phone = await push.send(text, kind)
+    on_phone = await push.send(text, kind, options)
     if chat_id is None:
         return has_phone  # it's in the chat, also when the notification itself didn't get through
     try:

@@ -91,7 +91,7 @@ async def test_brief_is_written_from_calendar_tasks_and_weather(with_chat, fake_
     await scheduler.plan_brief_for_day(DAY, to_utc(datetime(2026, 12, 11, 3, 0), TZ))
     sent = []
 
-    async def deliver(text, kind):
+    async def deliver(text, kind, options=()):
         sent.append((kind, text))
         return True
 

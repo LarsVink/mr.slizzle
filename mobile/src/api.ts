@@ -5,7 +5,7 @@ const SERVER = process.env.EXPO_PUBLIC_SERVER_URL ?? 'https://mrslizzle-producti
 const KEY = 'device-key';
 export const PRIVACY = `${SERVER}/privacy`;
 
-export type Message = { id: number; role: 'user' | 'assistant'; text: string; proactive: boolean; at: string };
+export type Message = { id: number; role: 'user' | 'assistant'; text: string; proactive: boolean; at: string; replies?: string[] };
 export type Item = { title: string; detail: string };
 export type Tracking = {
   today: (Item & { kind: 'event' | 'task' | 'reminder' })[];
@@ -93,7 +93,7 @@ export const getTracking = () => request<Tracking>('GET', '/tracking');
 export const savePushToken = (push_token: string) => request('PUT', '/push-token', { push_token });
 
 /** Sending the same clientId again never gets a second answer, so retrying is safe. */
-export const sendMessage = async (text: string, clientId: string, spoken = false) =>
-  (await request<{ text: string }>('POST', '/messages', { text, spoken, client_id: clientId }, 180_000)).text;
+export const sendMessage = (text: string, clientId: string, spoken = false) =>
+  request<{ text: string; replies?: string[] }>('POST', '/messages', { text, spoken, client_id: clientId }, 180_000);
 
 export const newClientId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;

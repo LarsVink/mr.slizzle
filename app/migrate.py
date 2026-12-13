@@ -48,5 +48,7 @@ def before_create(conn: Connection) -> None:
     if "recent_messages" in tables and "seq" not in columns("recent_messages"):
         conn.execute(text("ALTER TABLE recent_messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"))
         conn.execute(text("UPDATE recent_messages SET seq = id"))
+    if "recent_messages" in tables and "replies" not in columns("recent_messages"):
+        conn.execute(text("ALTER TABLE recent_messages ADD COLUMN replies JSON NOT NULL DEFAULT '[]'"))
     if "usage_daily" in tables and "messages" not in columns("usage_daily"):
         conn.execute(text("ALTER TABLE usage_daily ADD COLUMN messages INTEGER NOT NULL DEFAULT 0"))

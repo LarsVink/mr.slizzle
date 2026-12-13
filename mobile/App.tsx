@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BackHandler, KeyboardAvoidingView, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { isConnected } from './src/api';
-import { setUpNotifications } from './src/notifications';
+import { onTap, setUpNotifications } from './src/notifications';
 import { Connect } from './src/screens/Connect';
 import { Settings, Tracking } from './src/screens/Lists';
 import { Talk } from './src/screens/Talk';
@@ -17,6 +17,19 @@ export default function App() {
   const [fontsReady, fontError] = useFonts({ FamiljenGrotesk_500Medium, FamiljenGrotesk_600SemiBold, FamiljenGrotesk_700Bold });
   const [screen, setScreen] = useState<Screen>('loading');
 
+  const [opened, setOpened] = useState(0); // how many notifications were tapped
+
+  // A tapped notification leads to the chat, from any screen. Someone who isn't signed in stays where they are.
+  useEffect(
+    () =>
+      onTap(() => {
+        setOpened((n) => n + 1);
+        setScreen((now) => (now === 'loading' || now === 'connect' ? now : 'talk'));
+      }),
+    [],
+  );
+
+  const seen = useCallback(() => setOpened(0), []);
   const enter = useCallback(() => {
     setScreen('talk');
     void setUpNotifications().catch(() => {});
@@ -47,7 +60,7 @@ export default function App() {
           <SafeAreaView style={{ flex: 1 }}>
             <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
               {screen === 'connect' && <Connect onConnected={enter} />}
-              {screen === 'talk' && <Talk onList={() => setScreen('tracking')} onDisconnected={leave} />}
+              {screen === 'talk' && <Talk opened={opened} onOpened={seen} onList={() => setScreen('tracking')} onDisconnected={leave} />}
               {screen === 'tracking' && <Tracking onBack={() => setScreen('talk')} onSettings={() => setScreen('settings')} onDisconnected={leave} />}
               {screen === 'settings' && <Settings onBack={() => setScreen('tracking')} onLogin={() => setScreen('login')} onDisconnected={leave} />}
               {screen === 'login' && <Connect onConnected={() => setScreen('settings')} onCancel={() => setScreen('settings')} />}
