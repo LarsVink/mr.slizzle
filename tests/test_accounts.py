@@ -391,16 +391,16 @@ async def test_one_users_trouble_does_not_stop_the_others(client, fake_claude):
 async def test_check_ins_start_once_notifications_work_and_stop_after_a_long_silence(client):
     auth = await _sign_in(client, "ann")
     ann = await _user_id("ann")
-    tomorrow = (utcnow() + timedelta(days=1)).date()
+    later = (utcnow() + timedelta(days=3)).date()  # well clear of today, which gets planned below
     with tenant.as_user(ann):
-        assert await scheduler.plan_checkins_for_day(tomorrow) == []
+        assert await scheduler.plan_checkins_for_day(later) == []
     await client.put("/api/push-token", json={"push_token": "phone-a"}, headers=auth)
     with tenant.as_user(ann):
-        assert await scheduler.plan_checkins_for_day(tomorrow)
+        assert await scheduler.plan_checkins_for_day(later)
         async with dbmod.system_session() as db:
             (await db.get(Account, ann)).last_active_at = utcnow() - timedelta(days=15)
             await db.commit()
-        assert await scheduler.plan_checkins_for_day(tomorrow + timedelta(days=1)) == []
+        assert await scheduler.plan_checkins_for_day(later + timedelta(days=1)) == []
         assert await limits.touch() is True and await limits.dormant() is False
 
 
