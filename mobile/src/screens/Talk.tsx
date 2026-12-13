@@ -212,7 +212,7 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
             <View style={s.replies}>
               {replies.map((reply) => (
                 <Pressable key={reply} onPress={() => void send(reply, false)} accessibilityRole="button" style={({ pressed: down }) => [s.reply, down && { opacity: 0.65 }]}>
-                  <Text style={type.label}>{reply}</Text>
+                  <Text style={[type.label, { fontSize: 16 }]}>{reply}</Text>
                 </Pressable>
               ))}
             </View>
@@ -296,7 +296,7 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
 
 const Bubble = ({ mine, text }: { mine: boolean; text: string }) => (
   <View style={mine ? s.mine : undefined}>
-    <Text selectable style={type.message}>
+    <Text selectable style={type.chat}>
       {text}
     </Text>
   </View>
@@ -313,8 +313,8 @@ const Wave = ({ volume }: { volume: number }) => (
 
 const s = StyleSheet.create({
   greeting: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingLeft: 28, paddingRight: 20, paddingTop: 22 },
-  thread: { flexGrow: 1, justifyContent: 'flex-end', gap: 18, paddingHorizontal: 24, paddingTop: 12, paddingBottom: 18 },
-  mine: { alignSelf: 'flex-end', maxWidth: '86%', backgroundColor: color.paper, borderRadius: 26, borderBottomRightRadius: 8, paddingHorizontal: 18, paddingVertical: 12 },
+  thread: { flexGrow: 1, justifyContent: 'flex-end', gap: 16, paddingHorizontal: 24, paddingTop: 12, paddingBottom: 18 },
+  mine: { alignSelf: 'flex-end', maxWidth: '86%', backgroundColor: color.paper, borderRadius: 24, borderBottomRightRadius: 8, paddingHorizontal: 16, paddingVertical: 10 },
   retry: { alignSelf: 'flex-end', backgroundColor: color.ink, borderRadius: 24, paddingHorizontal: 20, minHeight: 48, justifyContent: 'center' },
   replies: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   reply: { backgroundColor: color.paper, borderRadius: 24, paddingHorizontal: 20, minHeight: 48, justifyContent: 'center' },
@@ -322,7 +322,7 @@ const s = StyleSheet.create({
   corner: { position: 'absolute', top: 10, left: 20 },
   footer: { paddingHorizontal: 20, paddingBottom: 14 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', backgroundColor: color.paper, borderRadius: 32, padding: 6, paddingLeft: 22, minHeight: 64, gap: 6 },
-  input: { flex: 1, minHeight: 52, maxHeight: 140, paddingVertical: 12, paddingHorizontal: 0, fontFamily: font.medium, fontSize: 20, color: color.ink, textAlignVertical: 'center', ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}) },
+  input: { flex: 1, minHeight: 52, maxHeight: 140, paddingVertical: 12, paddingHorizontal: 0, fontFamily: font.medium, fontSize: 17, color: color.ink, textAlignVertical: 'center', ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}) },
   hint: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
   wave: { flexDirection: 'row', alignItems: 'center', gap: 3, height: 52, marginRight: 8 },
 });

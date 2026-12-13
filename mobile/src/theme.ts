@@ -22,6 +22,7 @@ export const font = {
 export const type = {
   headline: { fontFamily: font.bold, fontSize: 40, lineHeight: 42, letterSpacing: -0.8, color: color.ink },
   message: { fontFamily: font.medium, fontSize: 20, lineHeight: 27, letterSpacing: -0.1, color: color.ink },
+  chat: { fontFamily: font.medium, fontSize: 17, lineHeight: 24, color: color.ink },
   label: { fontFamily: font.semibold, fontSize: 17, lineHeight: 22, color: color.ink },
   small: { fontFamily: font.medium, fontSize: 15, lineHeight: 20, color: color.inkSoft },
 } as const;
