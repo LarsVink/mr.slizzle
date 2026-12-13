@@ -36,11 +36,15 @@ export function Talk({ onList, onDisconnected }: { onList: () => void; onDisconn
   const reduced = useReducedMotion();
   const waiting = useRef<Pending | null>(null);
   waiting.current = pending;
+  const greeted = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
       const latest = await getMessages();
       setMessages(latest);
+      // Someone new has only his welcome, which asks the first question: open the chat on it.
+      if (!greeted.current && latest.length === 1 && latest[0].role === 'assistant' && !latest[0].proactive) setChatting(true);
+      greeted.current = true;
       const lost = waiting.current;
       if (lost?.failed && arrived(lost, latest)) {
         setPending(null);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { disconnect, getTracking, NotConnected, type Item, type Tracking as Data } from '../api';
+import { deleteAccount, disconnect, getAccount, getTracking, NotConnected, PRIVACY, type Account, type Item, type Tracking as Data } from '../api';
 import { setUpNotifications } from '../notifications';
 import { color, type } from '../theme';
 import { BigButton, IconButton, Row, type IconName } from '../ui';
@@ -74,19 +74,44 @@ export function Tracking(p: { onBack: () => void; onSettings: () => void; onDisc
 
 const pauseLabel: Record<Pause, string> = { short: 'A short pause', normal: 'A normal pause', long: 'A long pause', press: 'I press you' };
 
-export function Settings(p: { onBack: () => void; onDisconnected: () => void }) {
+export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconnected: () => void }) {
   const [aloud, setAloud] = useState<boolean | null>(null);
   const [pause, setPauseState] = useState<Pause | null>(null);
   const [nudges, setNudges] = useState<boolean | null>(null);
-  const [sure, setSure] = useState(false);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [sure, setSure] = useState<'leave' | 'delete' | null>(null);
+  const [problem, setProblem] = useState('');
+  const { onDisconnected } = p;
   useEffect(() => {
     void getReadAloud().then(setAloud);
     void getPause().then(setPauseState);
     void setUpNotifications().then(setNudges).catch(() => setNudges(false));
-  }, []);
+    getAccount()
+      .then(setAccount)
+      .catch((error) => (error instanceof NotConnected ? onDisconnected() : setProblem((error as Error).message)));
+  }, [onDisconnected]);
+
+  const remove = async () => {
+    setProblem('');
+    try {
+      await deleteAccount();
+      onDisconnected();
+    } catch (error) {
+      if (error instanceof NotConnected) return onDisconnected();
+      setSure(null);
+      setProblem((error as Error).message);
+    }
+  };
 
   return (
-    <Page title="This phone" onBack={p.onBack}>
+    <Page title="Settings" onBack={p.onBack}>
+      {account && (
+        <Row
+          title={account.login ? 'Signed in' : 'Add a login'}
+          detail={account.login ?? 'So you can get everything back on a new phone.'}
+          onPress={account.login ? undefined : p.onLogin}
+        />
+      )}
       <Row
         title="Reads replies aloud"
         value={aloud === null ? '' : aloud ? 'When you talk' : 'Off'}
@@ -105,12 +130,19 @@ export function Settings(p: { onBack: () => void; onDisconnected: () => void }) 
           void setPause(next);
         }}
       />
-      <Row title="Nudges" value={nudges === null ? '' : nudges ? 'Here and Telegram' : 'In Telegram'} onPress={nudges === false ? () => void Linking.openSettings() : undefined} />
+      <Row title="Nudges" value={nudges === null || !account ? '' : account.telegram ? (nudges ? 'Here and Telegram' : 'In Telegram') : nudges ? 'On' : 'Off'} onPress={nudges === false ? () => void Linking.openSettings() : undefined} />
       <Row
-        title={sure ? 'Tap again to disconnect' : 'Disconnect this phone'}
-        detail={sure ? 'Nothing is deleted. You can connect again with a new code.' : undefined}
-        onPress={() => (sure ? void disconnect().catch(() => {}).finally(p.onDisconnected) : setSure(true))}
+        title={sure === 'leave' ? 'Tap again to sign out' : 'Sign out on this phone'}
+        detail={sure === 'leave' ? (account?.login ? 'Nothing is deleted. Sign in again to come back.' : "Nothing is deleted, but without a login you need a new code to come back.") : undefined}
+        onPress={() => (sure === 'leave' ? void disconnect().catch(() => {}).finally(p.onDisconnected) : setSure('leave'))}
       />
+      <Row
+        title={sure === 'delete' ? 'Tap again to delete everything' : 'Delete my account'}
+        detail={sure === 'delete' ? "Your chats, goals, habits, reminders and everything I know about you. This can't be undone." : undefined}
+        onPress={() => (sure === 'delete' ? void remove() : setSure('delete'))}
+      />
+      <Row title="How I handle your data" onPress={() => void Linking.openURL(PRIVACY)} />
+      {!!problem && <Text style={[type.label, s.note]}>{problem}</Text>}
       <Text style={[type.small, s.note]}>To change quiet hours, the morning brief or how many check-ins you get, just tell me in the chat.</Text>
     </Page>
   );

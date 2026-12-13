@@ -59,14 +59,14 @@ export const IconButton = (p: { icon: IconName; label: string; onPress: () => vo
   </Pressable>
 );
 
-export const BigButton = (p: { label: string; onPress: () => void; disabled?: boolean }) => (
+export const BigButton = (p: { label: string; onPress: () => void; disabled?: boolean; quiet?: boolean }) => (
   <Pressable
     onPress={p.onPress}
     disabled={p.disabled}
     accessibilityRole="button"
-    style={({ pressed }) => [s.big, { opacity: p.disabled ? 0.4 : pressed ? 0.8 : 1 }]}
+    style={({ pressed }) => [s.big, p.quiet && { backgroundColor: color.paper }, { opacity: p.disabled ? 0.4 : pressed ? 0.8 : 1 }]}
   >
-    <Text style={[type.label, { color: color.paper }]}>{p.label}</Text>
+    <Text style={[type.label, { color: p.quiet ? color.ink : color.paper }]}>{p.label}</Text>
   </Pressable>
 );
 

@@ -1,8 +1,9 @@
 """The private API for the phone app.
 
-The app talks to the same coach as Telegram: same memory, goals, reminders and chat.
-Connecting a phone: the owner sends /app in Telegram, gets a one-time code, and types it in the
-app. The app then gets its own long random key. Only a hash of that key is stored here.
+People sign in with Google or email (app.accounts). The owner can also connect a phone with a
+one-time code from Telegram (/app), and then shares memory, goals, reminders and chat with it.
+Either way the phone gets its own long random key, which says whose data it may see. Only a hash of
+that key is stored here.
 """
 
 from __future__ import annotations
@@ -16,10 +17,10 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app import db as dbmod
-from app import gcal, scheduler
+from app import accounts, gcal, limits, scheduler, tenant
 from app.coach import engine
 from app.models import AppDevice, Commitment, Goal, Habit, HabitLapse, RecentMessage, Reminder, Step
 from app.timeutil import fmt_local, local_dt, local_now, parse_hhmm, to_utc, utcnow
@@ -70,6 +71,11 @@ _pair_lock = asyncio.Lock()
 
 @router.post("/pair")
 async def pair(body: PairIn):
+    with tenant.as_user(tenant.OWNER_ID):  # only the owner's Telegram gives out codes
+        return await _pair(body)
+
+
+async def _pair(body: PairIn) -> dict:
     code = "".join(c for c in body.code.upper() if c.isalnum())
     async with _pair_lock, dbmod.session() as db:
         raw = await dbmod.kv_get(db, CODE_KEY)
@@ -89,15 +95,48 @@ async def pair(body: PairIn):
     return {"token": token}
 
 
+class SignInIn(BaseModel):
+    id_token: str = Field(max_length=8192)
+    name: str = Field(default="Phone", max_length=80)
+    platform: str = Field(default="", max_length=16)
+    timezone: str = Field(default="", max_length=64)
+
+
+async def _verified(id_token: str) -> dict:
+    try:
+        return await accounts.verify(id_token)
+    except accounts.SignInError as exc:
+        raise HTTPException(403, str(exc)) from None
+
+
+@router.post("/session")
+async def sign_in(body: SignInIn):
+    """Sign in or sign up, and connect this phone."""
+    claims = await _verified(body.id_token)
+    try:
+        user_id, new = await accounts.sign_in(claims, body.timezone)
+    except accounts.SignInError as exc:
+        raise HTTPException(403, str(exc)) from None
+    token = secrets.token_urlsafe(32)
+    with tenant.as_user(user_id):
+        async with dbmod.session() as db:
+            db.add(AppDevice(token_hash=_hash(token), name=body.name or "Phone", platform=body.platform))
+            await db.commit()
+    log.info("a phone was signed in")
+    return {"token": token, "new": new}
+
+
 async def current_device(authorization: str = Header(default="")) -> int:
+    """The phone making this request. From here on, the request only sees that phone's user."""
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() == "bearer" and token:
-        async with dbmod.session() as db:
+        async with dbmod.system_session() as db:
             device = (await db.execute(select(AppDevice).where(AppDevice.token_hash == _hash(token)))).scalars().first()
             if device:
                 if utcnow() - device.last_seen_at > timedelta(minutes=10):
                     device.last_seen_at = utcnow()
                     await db.commit()
+                tenant.set_current(device.user_id)
                 return device.id
     raise HTTPException(401, "This phone isn't connected.")
 
@@ -118,8 +157,47 @@ class PushIn(BaseModel):
 async def save_push_token(body: PushIn, device_id: int = Depends(current_device)):
     async with dbmod.session() as db:
         device = await db.get(AppDevice, device_id)
+        first_time = device.push_token is None
         device.push_token = body.push_token or None
         await db.commit()
+    if body.push_token:
+        # A phone belongs to whoever signed in on it last.
+        async with dbmod.system_session() as db:
+            await db.execute(update(AppDevice).where(AppDevice.push_token == body.push_token, AppDevice.id != device_id).values(push_token=None))
+            await db.commit()
+        if first_time:
+            await scheduler.start_user()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ account
+
+
+@router.get("/account")
+async def account(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        telegram = (await dbmod.get_settings(db)).chat_id is not None
+    return {"login": await accounts.login_email(), "telegram": telegram}
+
+
+class LoginIn(BaseModel):
+    id_token: str = Field(max_length=8192)
+
+
+@router.post("/account/login")
+async def add_login(body: LoginIn, device_id: int = Depends(current_device)):
+    """Add a login to an account that was connected with a code."""
+    claims = await _verified(body.id_token)
+    try:
+        await accounts.add_login(claims)
+    except accounts.SignInError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"login": await accounts.login_email()}
+
+
+@router.delete("/account")
+async def delete_account(device_id: int = Depends(current_device)):
+    await accounts.delete_everything()
     return {"ok": True}
 
 
@@ -137,6 +215,16 @@ _turns: dict[str, asyncio.Task] = {}
 
 
 async def _answer(text: str, spoken: bool) -> str:
+    back = await limits.touch()
+    refusal = await limits.count_message()
+    if refusal:
+        async with engine.turn_lock(tenant.current()), dbmod.session() as db:
+            await engine.add_message(db, "user", text, voice=spoken)
+            await engine.add_message(db, "assistant", refusal)
+            await db.commit()
+        return refusal
+    if back:
+        await scheduler.start_user()
     turn = await engine.run_turn(user_text=text, voice=spoken)
     if turn.notes.get("replan_checkins"):
         await scheduler.replan_today()

@@ -15,7 +15,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import gcal, weather
+from app import gcal, tenant, weather
 from app.coach import memory_store
 from app.coach.tools import ORIENTATION_STEPS, get_brief_time
 from app.models import Commitment, Goal, Habit, HabitLapse, Reminder, Settings, Step, Summary
@@ -31,7 +31,7 @@ ORIENTATION_GUIDE = {
     "about_you": "About them: what to call them, time zone (save it with update_settings), work or study, what a normal day looks like.",
     "adhd": "Their ADHD: where it hits hardest, what they have tried, what helped and what did not.",
     "coaching_style": "How to coach them: tone, how hard to push, what makes them shut down.",
-    "practical": "Practical: confirm quiet hours (currently {quiet}), one or two check-ins a day at random times, voice replies (currently '{voice}'), crisis contacts for their country, the morning brief time and their town for the weather, and offer the Google Calendar connect link.",
+    "practical": "Practical: confirm quiet hours (currently {quiet}), one or two check-ins a day at random times, voice replies (currently '{voice}'), crisis contacts for their country, the morning brief time and their town for the weather{calendar}.",
     "first_goals": "First goals: one to three goals, each concrete, with why it matters; set the first small step and an if-then commitment for at least one.",
     "habits": "Habits: any habit they want to build or bring back, with a cue and a smallest version.",
 }
@@ -48,7 +48,7 @@ def orientation_block(settings: Settings) -> str:
         "Steps:",
     ]
     for step in ORIENTATION_STEPS:
-        text = ORIENTATION_GUIDE[step].format(quiet=f"{settings.quiet_start}-{settings.quiet_end}", voice=settings.voice_mode)
+        text = ORIENTATION_GUIDE[step].format(quiet=f"{settings.quiet_start}-{settings.quiet_end}", voice=settings.voice_mode, calendar=", and offer the Google Calendar connect link" if gcal.available() else "")
         lines.append(f"[{'x' if step in done else ' '}] {step}: {text}")
     return "\n".join(lines)
 
@@ -76,13 +76,15 @@ async def due_topics(db: AsyncSession, settings: Settings) -> list[str]:
     return topics
 
 
-_calendar_cache: dict[str, tuple[float, str]] = {}
+_calendar_cache: dict[tuple[int, str], tuple[float, str]] = {}
 
 
 async def calendar_block(db: AsyncSession, settings: Settings) -> str:
     import time
 
-    key = settings.timezone
+    if not gcal.available():
+        return "Google Calendar: can't be connected by this user yet. Don't offer it."
+    key = (tenant.current(), settings.timezone)
     cached = _calendar_cache.get(key)
     if cached and time.monotonic() - cached[0] < 600:
         return cached[1]
@@ -118,6 +120,7 @@ async def build_context(db: AsyncSession, settings: Settings) -> tuple[str, str]
         f"Settings: quiet hours {settings.quiet_start}-{settings.quiet_end}; check-ins {settings.checkins_min}-{settings.checkins_max} per day "
         f"between {settings.checkin_window_start} and {settings.checkin_window_end}; {settings.followups} follow-ups; voice replies '{settings.voice_mode}'; "
         f"proactive messages {'PAUSED by the user' if settings.paused else 'on'}.",
+        "They talk to you in: " + ("Telegram, and maybe the phone app too." if settings.chat_id else "the phone app, not Telegram. It has no commands, and speaks your replies itself, so skip the voice setting."),
         f"Crisis contacts: {settings.crisis_contacts or 'not saved yet (ask during orientation)'}",
     ]
     brief_time = await get_brief_time(db)

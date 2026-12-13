@@ -10,7 +10,7 @@ import { Settings, Tracking } from './src/screens/Lists';
 import { Talk } from './src/screens/Talk';
 import { color } from './src/theme';
 
-type Screen = 'loading' | 'connect' | 'talk' | 'tracking' | 'settings';
+type Screen = 'loading' | 'connect' | 'talk' | 'tracking' | 'settings' | 'login';
 const behind: Partial<Record<Screen, Screen>> = { tracking: 'talk', settings: 'tracking' };
 
 export default function App() {
@@ -49,7 +49,8 @@ export default function App() {
               {screen === 'connect' && <Connect onConnected={enter} />}
               {screen === 'talk' && <Talk onList={() => setScreen('tracking')} onDisconnected={leave} />}
               {screen === 'tracking' && <Tracking onBack={() => setScreen('talk')} onSettings={() => setScreen('settings')} onDisconnected={leave} />}
-              {screen === 'settings' && <Settings onBack={() => setScreen('tracking')} onDisconnected={leave} />}
+              {screen === 'settings' && <Settings onBack={() => setScreen('tracking')} onLogin={() => setScreen('login')} onDisconnected={leave} />}
+              {screen === 'login' && <Connect onConnected={() => setScreen('settings')} onCancel={() => setScreen('settings')} />}
             </KeyboardAvoidingView>
           </SafeAreaView>
         )}

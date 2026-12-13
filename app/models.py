@@ -1,7 +1,7 @@
 """Database tables.
 
-All datetimes are stored as naive UTC (see app.timeutil.utcnow). The app has exactly
-one user, so no table carries a user id.
+All datetimes are stored as naive UTC (see app.timeutil.utcnow). Everything personal is
+"Owned": it carries the user's id, and app.db limits every query to the current user.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, synonym
 
 from app.timeutil import utcnow
 
@@ -18,12 +18,40 @@ class Base(DeclarativeBase):
     pass
 
 
-class Settings(Base):
-    """A single row (id=1) with the user's preferences."""
+class Owned:
+    """Mixin for everything that belongs to one user."""
+
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class Account(Base):
+    """Someone who uses the coach. Account 1 is the owner, who may have no login (Telegram only)."""
+
+    __tablename__ = "accounts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    firebase_uid: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    email: Mapped[str] = mapped_column(String(320), default="")  # only to show which login is used
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_active_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)  # last message they wrote
+
+
+class GuestSpend(Base):
+    """What everyone except the owner costs per day (UTC). Kept apart from accounts, so deleting one doesn't reset it."""
+
+    __tablename__ = "guest_spend"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    micro_usd: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class Settings(Owned, Base):
+    """One row per user with their preferences."""
 
     __tablename__ = "settings"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    user_id: Mapped[int] = mapped_column("id", Integer, primary_key=True, autoincrement=False)
+    id = synonym("user_id")
     chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     quiet_start: Mapped[str] = mapped_column(String(5), default="00:00")
@@ -42,21 +70,23 @@ class Settings(Base):
     crisis_contacts: Mapped[str] = mapped_column(Text, default="")
 
 
-class KeyValue(Base):
-    """Small bits of app state, e.g. when the nightly job last ran."""
+class KeyValue(Owned, Base):
+    """Small bits of state per user, e.g. when their nightly job last ran."""
 
     __tablename__ = "kv"
 
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="")
 
 
-class RecentMessage(Base):
+class RecentMessage(Owned, Base):
     """Short-lived buffer of chat messages. Deleted after 48 hours by the nightly job."""
 
     __tablename__ = "recent_messages"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0)  # counts up per user (ids are shared by everyone)
     role: Mapped[str] = mapped_column(String(16))  # "user" or "assistant"
     text: Mapped[str] = mapped_column(Text)
     voice: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -64,7 +94,7 @@ class RecentMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
-class Summary(Base):
+class Summary(Owned, Base):
     __tablename__ = "summaries"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -74,17 +104,18 @@ class Summary(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
-class MemoryNote(Base):
+class MemoryNote(Owned, Base):
     """Files for Claude's memory tool, stored in the database."""
 
     __tablename__ = "memory_notes"
 
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     path: Mapped[str] = mapped_column(String(255), primary_key=True)
     content: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class Goal(Base):
+class Goal(Owned, Base):
     __tablename__ = "goals"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -100,7 +131,7 @@ class Goal(Base):
     next_checkback_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
-class Step(Base):
+class Step(Owned, Base):
     __tablename__ = "steps"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -111,7 +142,7 @@ class Step(Base):
     done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
-class Commitment(Base):
+class Commitment(Owned, Base):
     """An if-then plan with a time, and what happened."""
 
     __tablename__ = "commitments"
@@ -128,7 +159,7 @@ class Commitment(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
-class Habit(Base):
+class Habit(Owned, Base):
     __tablename__ = "habits"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -147,7 +178,7 @@ class Habit(Base):
     nudge_count: Mapped[int] = mapped_column(Integer, default=0)
 
 
-class HabitLog(Base):
+class HabitLog(Owned, Base):
     __tablename__ = "habit_log"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -156,7 +187,7 @@ class HabitLog(Base):
     note: Mapped[str] = mapped_column(Text, default="")
 
 
-class HabitLapse(Base):
+class HabitLapse(Owned, Base):
     """One gap between dropping a habit and restarting it."""
 
     __tablename__ = "habit_lapses"
@@ -169,7 +200,7 @@ class HabitLapse(Base):
     restart_note: Mapped[str] = mapped_column(Text, default="")
 
 
-class Reminder(Base):
+class Reminder(Owned, Base):
     """Anything the scheduler sends: check-ins, follow-ups, reminders, commitment nudges."""
 
     __tablename__ = "reminders"
@@ -190,7 +221,7 @@ class Reminder(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
-class Checkin(Base):
+class Checkin(Owned, Base):
     """Each proactive message that expected an answer, and whether it got one."""
 
     __tablename__ = "checkins"
@@ -203,10 +234,12 @@ class Checkin(Base):
     topics: Mapped[list] = mapped_column(JSON, default=list)
 
 
-class UsageDaily(Base):
+class UsageDaily(Owned, Base):
     __tablename__ = "usage_daily"
 
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     day: Mapped[date] = mapped_column(Date, primary_key=True)
+    messages: Mapped[int] = mapped_column(Integer, default=0)  # written by the user
     requests: Mapped[int] = mapped_column(Integer, default=0)
     input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
@@ -214,19 +247,20 @@ class UsageDaily(Base):
     cache_write_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
-class CalendarAuth(Base):
-    """A single row (id=1) with the encrypted Google credentials."""
+class CalendarAuth(Owned, Base):
+    """One row per user with their encrypted Google credentials."""
 
     __tablename__ = "calendar_auth"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    user_id: Mapped[int] = mapped_column("id", Integer, primary_key=True, autoincrement=False)
+    id = synonym("user_id")
     encrypted_credentials: Mapped[str | None] = mapped_column(Text, nullable=True)
     oauth_state: Mapped[str | None] = mapped_column(String(128), nullable=True)
     code_verifier: Mapped[str | None] = mapped_column(String(256), nullable=True)
     connected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
-class AppDevice(Base):
+class AppDevice(Owned, Base):
     """A phone with the app. Only a hash of its key is stored."""
 
     __tablename__ = "app_devices"

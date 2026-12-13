@@ -20,9 +20,10 @@ from datetime import timedelta
 from typing import Any
 
 import anthropic
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 
 from app import db as dbmod
+from app import limits, tenant
 from app.coach import context as ctxmod
 from app.coach import skills
 from app.coach.tools import TOOL_DEFINITIONS, ToolContext, describe_args, run_tool
@@ -46,8 +47,15 @@ SKIP = "[[SKIP]]"
 
 _PROMPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt.md")
 
-# One turn at a time, so chat and scheduler never interleave in the message buffer.
-turn_lock = asyncio.Lock()
+# One turn at a time per user, so chat and scheduler never interleave in their message buffer.
+_turn_locks: dict[int, asyncio.Lock] = {}
+# And not too many at once: each one holds a database connection while Claude is thinking.
+MAX_TURNS_AT_ONCE = 15
+_turn_slots = asyncio.Semaphore(MAX_TURNS_AT_ONCE)
+
+
+def turn_lock(user_id: int) -> asyncio.Lock:
+    return _turn_locks.setdefault(user_id, asyncio.Lock())
 
 
 def stable_system_prompt() -> str:
@@ -114,9 +122,9 @@ async def record_usage(response) -> None:
         async with dbmod.session() as db:
             settings = await dbmod.get_settings(db)
             day = local_today(settings.timezone)
-            row = await db.get(UsageDaily, day)
+            row = await db.get(UsageDaily, (tenant.current(), day))
             if row is None:
-                row = UsageDaily(day=day, requests=0, input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
+                row = UsageDaily(day=day, messages=0, requests=0, input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
                 db.add(row)
             row.requests += 1
             row.input_tokens += usage.input_tokens or 0
@@ -125,8 +133,14 @@ async def record_usage(response) -> None:
             written = getattr(usage, "cache_creation_input_tokens", 0) or 0
             hour = getattr(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens", 0) or 0
             # One column, one price: count one-hour saves as the equivalent number of five-minute ones.
-            row.cache_write_tokens += round(written - hour + hour * HOUR_WRITE_WEIGHT)
+            cache_write = round(written - hour + hour * HOUR_WRITE_WEIGHT)
+            row.cache_write_tokens += cache_write
             await db.commit()
+        if limits.is_guest():
+            await limits.add_spend(config.cost_usd(
+                input_tokens=usage.input_tokens or 0, output_tokens=usage.output_tokens or 0,
+                cache_read=getattr(usage, "cache_read_input_tokens", 0) or 0, cache_write=cache_write,
+            ))
     except Exception:
         log.exception("could not record usage")
 
@@ -135,12 +149,19 @@ def _block_to_param(block) -> dict:
     return block.to_dict(exclude_none=True) if hasattr(block, "to_dict") else dict(block)
 
 
+async def add_message(db, role: str, text: str, *, voice: bool = False, kind: str = "chat") -> None:
+    """Save a chat message for the current user. Call it inside their turn, or before they have one."""
+    last = (await db.execute(select(RecentMessage.seq).order_by(RecentMessage.seq.desc()).limit(1))).scalar() or 0
+    db.add(RecentMessage(role=role, text=text, voice=voice, kind=kind, seq=last + 1))
+    await db.flush()
+
+
 async def _history(db) -> list[dict]:
     since = (utcnow() - timedelta(hours=BUFFER_HOURS)).replace(minute=0, second=0, microsecond=0)
-    newest = (await db.execute(select(func.max(RecentMessage.id)))).scalar() or 0
-    first_id = (newest - BUFFER_MESSAGES + 1) // BUFFER_STEP * BUFFER_STEP
+    newest = (await db.execute(select(RecentMessage.seq).order_by(RecentMessage.seq.desc()).limit(1))).scalar() or 0
+    first_seq = (newest - BUFFER_MESSAGES + 1) // BUFFER_STEP * BUFFER_STEP
     rows = list((await db.execute(
-        select(RecentMessage).where(RecentMessage.created_at >= since, RecentMessage.id >= first_id).order_by(RecentMessage.created_at.desc(), RecentMessage.id.desc())
+        select(RecentMessage).where(RecentMessage.created_at >= since, RecentMessage.seq >= first_seq).order_by(RecentMessage.created_at.desc(), RecentMessage.id.desc())
     )).scalars())
     rows.reverse()
     messages: list[dict] = []
@@ -166,7 +187,7 @@ def _refusal_text(settings) -> str:
 
 async def run_turn(*, user_text: str | None = None, voice: bool = False, trigger: str | None = None, effort: str | None = None) -> TurnResult:
     """Run one coach turn. Either user_text (a message from the user) or trigger (scheduler) is given."""
-    async with turn_lock:
+    async with turn_lock(tenant.current()), _turn_slots:
         return await _run_turn(user_text=user_text, voice=voice, trigger=trigger, effort=effort)
 
 
@@ -176,7 +197,7 @@ async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, 
         settings = await dbmod.get_settings(db)
 
         if user_text is not None:
-            db.add(RecentMessage(role="user", text=user_text, voice=voice, kind="chat"))
+            await add_message(db, "user", user_text, voice=voice)
             await db.execute(update(Checkin).where(Checkin.answered_at.is_(None)).values(answered_at=utcnow()))
             await db.commit()
 
@@ -245,7 +266,7 @@ async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, 
             text = "Sorry, I lost my train of thought there. Could you say that again?"
         text = text.replace(SKIP, "").strip()
 
-        db.add(RecentMessage(role="assistant", text=text, voice=False, kind="proactive" if trigger else "chat"))
+        await add_message(db, "assistant", text, kind="proactive" if trigger else "chat")
         await db.commit()
     for response in responses:
         await record_usage(response)

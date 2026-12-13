@@ -11,9 +11,17 @@ same server as the Telegram bot, so memory, goals, reminders and chat are shared
 - `src/api.ts`: the server connection
 - `src/theme.ts`: Marigold colors and type, named as in the Figma file
 
-## Connecting a phone
+## Signing in
 
-Send `/app` to the bot in Telegram and type the code in the app. `/app off` disconnects every phone.
+People sign in with Google or email. `src/auth.ts` talks to Firebase Authentication, and the server swaps the result for
+the phone's own key. The owner can also send `/app` to the bot in Telegram and type the code in the app; Settings > Add a
+login then gives that account a login. `/app off` disconnects the owner's phones.
+
+In the Firebase console, once:
+
+1. Authentication > Sign-in method: switch on Email/Password and Google.
+2. Project settings > the Android app: add the SHA-1 fingerprint of the key the app is signed with (`keytool -list -v -keystore ...`).
+3. Download `google-services.json` again, put it in this folder and build.
 
 ## Building for Android
 

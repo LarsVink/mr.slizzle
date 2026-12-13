@@ -1,9 +1,18 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { ExpoConfig } from 'expo/config';
 
-// One codebase, one build per platform. Notifications need Firebase's google-services.json next to
-// this file; without it the app builds and works, and Telegram keeps delivering the nudges.
+// One codebase, one build per platform. Notifications and signing in need Firebase's google-services.json
+// next to this file; without it the app builds, and a phone can only be connected with a code from Telegram.
 const firebase = existsSync('./google-services.json') ? { googleServicesFile: './google-services.json' } : {};
+
+// Both are public identifiers that end up in every app. Client type 3 is the one Google sign-in needs; it
+// appears in the file once Google is switched on in Firebase Authentication.
+type Client = { api_key?: { current_key: string }[]; oauth_client?: { client_id: string; client_type: number }[] };
+const client: Client | undefined = existsSync('./google-services.json') ? JSON.parse(readFileSync('./google-services.json', 'utf8')).client?.[0] : undefined;
+const extra = {
+  firebaseKey: client?.api_key?.[0]?.current_key,
+  googleClientId: client?.oauth_client?.find((c) => c.client_type === 3)?.client_id,
+};
 
 // Android blocks unencrypted connections. Only a test build against a local server may use one.
 const localTest = process.env.EXPO_PUBLIC_SERVER_URL?.startsWith('http://') ?? false;
@@ -12,7 +21,7 @@ const config: ExpoConfig = {
   name: 'Mr. Slizzle',
   slug: 'mr-slizzle',
   scheme: 'mrslizzle',
-  version: '0.1.2',
+  version: '0.2.0',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
@@ -20,7 +29,7 @@ const config: ExpoConfig = {
   ios: { bundleIdentifier: 'app.mrslizzle', supportsTablet: false },
   android: {
     package: 'app.mrslizzle',
-    versionCode: 3,
+    versionCode: 4,
     softwareKeyboardLayoutMode: 'resize',
     allowBackup: false,
     // Libraries ask for these, but the app doesn't use them.
@@ -33,6 +42,7 @@ const config: ExpoConfig = {
     ...firebase,
   },
   web: { favicon: './assets/icon.png' },
+  extra,
   plugins: [
     'expo-font',
     'expo-secure-store',

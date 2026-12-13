@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy import select
+
 from app import db as dbmod
-from app import push, telegram_api, voice
+from app import push, telegram_api, tenant, voice
 from app.config import config
+from app.models import AppDevice
 
 log = logging.getLogger(__name__)
 
@@ -33,9 +36,10 @@ async def deliver_proactive(text: str, kind: str) -> bool:
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
         chat_id, voice_mode = settings.chat_id, settings.voice_mode
-    if chat_id is None:
-        return False
+        has_phone = (await db.execute(select(AppDevice.id).limit(1))).first() is not None
     on_phone = await push.send(text, kind)
+    if chat_id is None:
+        return has_phone  # it's in the chat, also when the notification itself didn't get through
     try:
         await send_reply(chat_id, text, voice_mode=voice_mode, user_spoke=False)
         return True
@@ -45,7 +49,9 @@ async def deliver_proactive(text: str, kind: str) -> bool:
 
 
 async def alert(text: str) -> None:
-    async with dbmod.session() as db:
-        settings = await dbmod.get_settings(db)
+    """Tell the owner something about the app itself."""
+    with tenant.as_user(tenant.OWNER_ID):
+        async with dbmod.session() as db:
+            settings = await dbmod.get_settings(db)
     if settings.chat_id:
         await telegram_api.send_message(settings.chat_id, text)

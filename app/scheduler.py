@@ -14,16 +14,18 @@ from typing import Awaitable, Callable
 from sqlalchemy import delete, select, update
 
 from app import db as dbmod
-from app import gcal, weather
+from app import gcal, limits, tenant, weather
 from app.coach import engine
 from app.coach.context import due_topics
 from app.coach.tools import CHECKBACK_DAYS, get_brief_time
 from app.models import (
+    AppDevice,
     Checkin,
     Commitment,
     Goal,
     Habit,
     HabitLapse,
+    KeyValue,
     ProcessedUpdate,
     RecentMessage,
     Reminder,
@@ -52,10 +54,28 @@ MIN_CHECKIN_GAP = timedelta(hours=3)
 TOPICS_PER_CHECKIN = 2
 BRIEF_QUIET_AFTER = timedelta(minutes=60)  # no random check-in this soon after the morning brief
 
+USERS_AT_ONCE = 5
+# Messages he starts himself. Guests don't get these after a long silence or when the day's budget is used up.
+OPTIONAL_KINDS = {"brief", "checkin", "weekly_review", "followup"}
+
 # deliver(text, kind) -> True when sent. Set by app.main.
 Sender = Callable[[str, str], Awaitable[bool]]
 
 state = {"last_tick_at": None, "consecutive_failures": 0, "last_alert_at": None}
+
+
+async def reachable(db, settings: Settings, kind: str = "checkin") -> bool:
+    """Whether a message can get to this user: Telegram, or a phone.
+
+    Check-ins need a phone that shows notifications. Reminders also go to one that doesn't, because
+    the user asked for them and finds them in the chat.
+    """
+    if settings.chat_id is not None:
+        return True
+    stmt = select(AppDevice.id).limit(1)
+    if kind in OPTIONAL_KINDS:
+        stmt = stmt.where(AppDevice.push_token.is_not(None))
+    return (await db.execute(stmt)).first() is not None
 
 
 # ------------------------------------------------------------------ planning check-ins
@@ -98,7 +118,7 @@ async def plan_checkins_for_day(day: date, now: datetime | None = None, replan: 
     now = now or utcnow()
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
-        if settings.chat_id is None:
+        if not await reachable(db, settings) or await limits.dormant():
             return []
         key = f"planned:{day.isoformat()}"
         if replan:
@@ -142,7 +162,7 @@ async def plan_brief_for_day(day: date, now: datetime | None = None, replan: boo
     now = now or utcnow()
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
-        if settings.chat_id is None:
+        if not await reachable(db, settings) or await limits.dormant():
             return None
         key = f"brief:{day.isoformat()}"
         if replan:
@@ -259,7 +279,6 @@ async def nightly(today: date, now: datetime | None = None) -> None:
     async with dbmod.session() as db:
         cutoff = now - timedelta(hours=engine.BUFFER_HOURS)
         await db.execute(delete(RecentMessage).where(RecentMessage.created_at < cutoff))
-        await db.execute(delete(ProcessedUpdate).where(ProcessedUpdate.created_at < now - timedelta(days=7)))
         await db.execute(delete(Reminder).where(Reminder.status.in_(["sent", "cancelled", "skipped"]), Reminder.due_at < now - timedelta(days=30)))
         await db.commit()
     lapsed = await detect_lapses(now)
@@ -408,10 +427,15 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
                 db.add(Reminder(kind=reminder.kind, due_at=nxt, text=reminder.text, repeat=reminder.repeat, follow_up=reminder.follow_up))
                 reminder.repeat = "none"
 
-        if settings.chat_id is None:
+        if not await reachable(db, settings, reminder.kind):
             reminder.status = "skipped"
             await db.commit()
             return "no chat yet"
+
+        if reminder.kind in OPTIONAL_KINDS and limits.is_guest() and (await limits.dormant() or not await limits.budget_left()):
+            reminder.status = "skipped"
+            await db.commit()
+            return "guest limit"
 
         if settings.paused:
             reminder.status = "skipped"
@@ -511,8 +535,37 @@ async def replan_today() -> None:
 # ------------------------------------------------------------------ loop
 
 
+async def _users_with_work(now: datetime) -> list[int]:
+    """Everyone with something due, or whose nightly job hasn't run today."""
+    async with dbmod.system_session() as db:
+        users = set((await db.execute(select(Reminder.user_id).where(Reminder.status == "pending", Reminder.due_at <= now).distinct())).scalars())
+        done = dict((await db.execute(select(KeyValue.user_id, KeyValue.value).where(KeyValue.key == "nightly_date"))).all())
+        for user_id, tz in (await db.execute(select(Settings.user_id, Settings.timezone))).all():
+            local = to_local(now, tz)
+            if local.hour >= NIGHTLY_LOCAL_HOUR and done.get(user_id) != local.date().isoformat():
+                users.add(user_id)
+    return sorted(users)
+
+
 async def tick(deliver: Sender, now: datetime | None = None) -> list[str]:
+    """One round for everyone. One user's trouble doesn't hold up the others."""
     now = now or utcnow()
+    slots = asyncio.Semaphore(USERS_AT_ONCE)
+
+    async def one(user_id: int) -> list[str]:
+        async with slots:
+            with tenant.as_user(user_id):
+                return await tick_user(deliver, now)
+
+    results = await asyncio.gather(*(one(u) for u in await _users_with_work(now)), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result  # already logged; run_forever counts failures
+    return [outcome for result in results for outcome in result]
+
+
+async def tick_user(deliver: Sender, now: datetime) -> list[str]:
+    """The current user's nightly job and due reminders."""
     outcomes = []
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
@@ -550,19 +603,32 @@ async def tick(deliver: Sender, now: datetime | None = None) -> list[str]:
     return outcomes
 
 
-async def run_forever(deliver: Sender, alert: Callable[[str], Awaitable[None]]) -> None:
+async def start_user() -> None:
+    """Plan the rest of today for the current user: they just got reachable, or came back after a long time."""
     async with dbmod.session() as db:
+        today = local_now((await dbmod.get_settings(db)).timezone).date()
+    await plan_brief_for_day(today)
+    await plan_checkins_for_day(today)
+
+
+async def _clean_up() -> None:
+    """Shared leftovers that belong to nobody in particular."""
+    async with dbmod.system_session() as db:
+        await db.execute(delete(ProcessedUpdate).where(ProcessedUpdate.created_at < utcnow() - timedelta(days=7)))
+        await db.commit()
+
+
+async def run_forever(deliver: Sender, alert: Callable[[str], Awaitable[None]]) -> None:
+    async with dbmod.system_session() as db:
         # Anything stuck in "sending" from a crash goes back in the queue.
         await db.execute(update(Reminder).where(Reminder.status == "sending").values(status="pending"))
         await db.commit()
-        settings = await dbmod.get_settings(db)
-        today = local_now(settings.timezone).date()
-    try:
-        await plan_brief_for_day(today)  # in case the nightly job ran before this feature existed
-    except Exception:
-        log.exception("planning the morning brief failed")
+    cleaned = None
     while True:
         try:
+            if cleaned != utcnow().date():
+                await _clean_up()
+                cleaned = utcnow().date()
             await tick(deliver)
             state["consecutive_failures"] = 0
         except Exception:

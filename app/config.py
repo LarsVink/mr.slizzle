@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -82,6 +83,12 @@ class Config:
     # Phone app notifications (Firebase service account key, as JSON)
     firebase_service_account: str | None = field(default_factory=lambda: _env("FIREBASE_SERVICE_ACCOUNT"))
 
+    # Other people who sign up in the app (the owner has no limits and pays for everyone)
+    signups_open: bool = field(default_factory=lambda: (_env("SIGNUPS_OPEN", "true") or "true").lower() in ("true", "1", "yes", "on"))
+    guest_daily_messages: int = field(default_factory=lambda: _int("GUEST_DAILY_MESSAGES", 40))
+    guest_daily_budget_usd: float = field(default_factory=lambda: _float("GUEST_DAILY_BUDGET_USD", 5.0))
+    contact_email: str | None = field(default_factory=lambda: _env("CONTACT_EMAIL"))
+
     # Storage and web
     database_url: str = field(default_factory=_database_url)
     token_encryption_key: str | None = field(default_factory=lambda: _env("TOKEN_ENCRYPTION_KEY"))
@@ -98,6 +105,19 @@ class Config:
     @property
     def calendar_enabled(self) -> bool:
         return bool(self.google_client_id and self.google_client_secret and self.public_base_url and self.token_encryption_key)
+
+    @property
+    def firebase_project(self) -> str | None:
+        try:
+            return json.loads(self.firebase_service_account or "{}").get("project_id")
+        except ValueError:
+            return None
+
+    def cost_usd(self, *, input_tokens: int, output_tokens: int, cache_read: int, cache_write: int) -> float:
+        return (
+            input_tokens * self.price_input + output_tokens * self.price_output
+            + cache_read * self.price_cache_read + cache_write * self.price_cache_write
+        ) / 1_000_000
 
     def missing_required(self) -> list[str]:
         missing = []

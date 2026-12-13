@@ -51,8 +51,23 @@ def build_message(token: str, text: str, kind: str) -> dict:
     return {"message": {"token": token, "data": data, "android": {"priority": "HIGH", "ttl": "14400s"}}}
 
 
+RETRIES = (1, 4)  # seconds to wait when Firebase is briefly unavailable
+
+
+async def _post(client, url: str, access: str, message: dict):
+    for delay in (*RETRIES, None):
+        try:
+            response = await client.post(url, headers={"Authorization": f"Bearer {access}"}, json=message)
+            if response.status_code < 500 or delay is None:
+                return response
+        except httpx.TransportError:
+            if delay is None:
+                raise
+        await asyncio.sleep(delay)
+
+
 async def send(text: str, kind: str) -> int:
-    """Send to every connected phone. Returns how many got it. Never raises."""
+    """Send to each of the current user's phones. Returns how many got it. Never raises."""
     if not enabled():
         return 0
     sent = 0
@@ -64,11 +79,7 @@ async def send(text: str, kind: str) -> int:
         project, access = await _access()
         async with httpx.AsyncClient(timeout=20) as client:
             for device_id, token in devices:
-                response = await client.post(
-                    f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
-                    headers={"Authorization": f"Bearer {access}"},
-                    json=build_message(token, text, kind),
-                )
+                response = await _post(client, f"https://fcm.googleapis.com/v1/projects/{project}/messages:send", access, build_message(token, text, kind))
                 if response.status_code == 200:
                     sent += 1
                     continue

@@ -12,7 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app import db as dbmod
-from app import gcal, handlers, mobile_api, scheduler, telegram_api
+from app import gcal, handlers, mobile_api, scheduler, telegram_api, tenant
 from app.coach import context as ctxmod
 from app.config import config
 from app.delivery import alert, deliver_proactive
@@ -66,66 +66,72 @@ h1{{font-size:1.6rem}}h2{{font-size:1.15rem;margin-top:1.6rem}}a{{color:#1a5fb4}
 </head><body>{body}</body></html>"""
 
 _HOME = """
-<h1>MrSlizzle</h1>
-<p>MrSlizzle is a personal ADHD coach that lives in Telegram. It helps set goals,
+<h1>Mr. Slizzle</h1>
+<p>Mr. Slizzle is an AI coach for people with ADHD. He lives in an app on your phone, helps set goals,
 breaks them into small steps, reminds you at the right moment and checks in during the day.
-It is a private bot for one person, not a public service.</p>
-<p>If you connect Google Calendar, the coach reads your upcoming events so it doesn't
-plan around things you already have, and it can add time blocks after you agree to them.</p>
-<p><a href="/privacy">Privacy policy</a></p>
+He is not a therapist or a doctor, and not for emergencies.</p>
+<p><a href="/privacy">How he handles your data</a></p>
 """
 
+# Keep this in step with what the app really does: app/models.py, app/accounts.py, app/scheduler.py.
 _PRIVACY = """
 <h1>Privacy policy</h1>
-<p>Last updated: 10 December 2026</p>
-<p>MrSlizzle is a personal coaching bot run for a single user. This page explains what it
-stores and why.</p>
+<p>Last updated: 13 December 2026</p>
+<p>Mr. Slizzle is an AI coach. This page explains what is stored about you, who sees it and how to delete it.
+He is meant for people of 16 and older.</p>
 
 <h2>What is stored</h2>
 <ul>
-<li>Recent chat messages (deleted after 48 hours), short daily and weekly summaries,
-and coaching notes the coach writes about what helps.</li>
-<li>Goals, steps, habits, reminders and their outcomes.</li>
-<li>Settings such as time zone and quiet hours.</li>
-<li>If Google Calendar is connected: an access token, stored encrypted.</li>
+<li><b>Your login:</b> your email address and a sign-in number. Your password is kept by Google Firebase, never on our server.</li>
+<li><b>Your chat:</b> recent messages, deleted after about two days.</li>
+<li><b>What the coach remembers:</b> short daily and weekly summaries and notes about you and what helps you.
+This can include things you tell him about your health, such as your ADHD.</li>
+<li><b>What you work on:</b> goals, steps, habits, reminders and how they went.</li>
+<li><b>Settings:</b> such as time zone, quiet hours, the town for your weather and any crisis contacts you give.</li>
+<li><b>Your phone:</b> an address for notifications, and when the app was last used.</li>
 </ul>
 
-<h2>How it is used</h2>
-<p>Messages are sent to Anthropic's Claude API to generate replies. Data is stored in a
-database hosted on Railway. Nothing is sold, shared for advertising, or used for anything
-other than coaching the user.</p>
+<h2>Who else handles it</h2>
+<ul>
+<li><b>Anthropic</b> (Claude) receives your messages and the notes above to write the answers.</li>
+<li><b>Google Firebase</b> handles signing in and delivers notifications, including their text.</li>
+<li><b>Railway</b> hosts the server and the database.</li>
+<li><b>Open-Meteo</b> receives the rough location of your town for the weather, without your name.</li>
+<li><b>Your phone's speech recognition</b> (usually Google's) turns speech into text. Only the text reaches us.</li>
+</ul>
+<p>Some of these companies are outside the European Union. Nothing is sold or used for advertising.
+The person who runs this server can technically reach the database, as with any small service.</p>
 
-<h2>Google user data</h2>
-<p>With permission, the bot reads calendar events (titles and times) to plan reminders and
-check-ins, and creates calendar events only after the user confirms them. Calendar data is
-not stored beyond a short cache of up to 10 minutes and is not shared with anyone except
-being included in requests to the Claude API to answer the user.</p>
-<p>MrSlizzle's use and transfer of information received from Google APIs adheres to the
+<h2>Google Calendar</h2>
+<p>A calendar can currently only be connected by the person who runs this server. Then the coach reads events
+(titles and times) to plan around them, and creates events only after a clear yes. The access token is
+stored encrypted. Calendar data is kept for at most 10 minutes, and is shared with no one except in requests to the Claude API.</p>
+<p>The use and transfer of information received from Google APIs adheres to the
 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API
 Services User Data Policy</a>, including the Limited Use requirements.</p>
 
 <h2>Your control</h2>
 <ul>
-<li><code>/export</code> sends you everything that is stored.</li>
-<li><code>/forget calendar</code> disconnects Google Calendar and deletes the token.
-You can also revoke access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
-<li><code>/forget everything</code> deletes all stored data.</li>
+<li>Ask the coach what he knows about you, or tell him to forget something.</li>
+<li><b>Settings &gt; Delete my account</b> in the app deletes your account and everything above from our database right away.</li>
+<li>In Telegram: <code>/export</code> sends you everything stored, <code>/forget everything</code> deletes it.</li>
 </ul>
 
 <h2>Contact</h2>
-<p>Questions: use the support email shown on the Google sign-in screen.</p>
+<p>{contact}</p>
 <p><a href="/">Home</a></p>
 """
 
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    return HTMLResponse(_PAGE.format(title="MrSlizzle", body=_HOME))
+    return HTMLResponse(_PAGE.format(title="Mr. Slizzle", body=_HOME))
 
 
 @app.get("/privacy", response_class=HTMLResponse)
 async def privacy():
-    return HTMLResponse(_PAGE.format(title="MrSlizzle: privacy policy", body=_PRIVACY))
+    contact = f"Questions, or a copy of your data: {html.escape(config.contact_email)}" if config.contact_email else "Questions, or a copy of your data: ask the person who gave you the app."
+    return HTMLResponse(_PAGE.format(title="Mr. Slizzle: privacy policy", body=_PRIVACY.format(contact=contact)))
 
 
 @app.get("/health")
@@ -151,8 +157,9 @@ async def google_callback(state: str = "", code: str = "", error: str = ""):
     if error:
         return HTMLResponse(f"<h2>Not connected</h2><p>Google said: {html.escape(error)}. You can close this page.</p>", status_code=400)
     try:
-        async with dbmod.session() as db:
-            await gcal.finish_auth(db, state, code)
+        with tenant.as_user(tenant.OWNER_ID):
+            async with dbmod.session() as db:
+                await gcal.finish_auth(db, state, code)
     except ValueError as exc:
         return HTMLResponse(f"<h2>Not connected</h2><p>{html.escape(str(exc))}</p>", status_code=400)
     except Exception:

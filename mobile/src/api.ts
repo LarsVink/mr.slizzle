@@ -1,7 +1,9 @@
+import { forgetGoogle } from './auth';
 import { read, write } from './storage';
 
 const SERVER = process.env.EXPO_PUBLIC_SERVER_URL ?? 'https://mrslizzle-production.up.railway.app';
 const KEY = 'device-key';
+export const PRIVACY = `${SERVER}/privacy`;
 
 export type Message = { id: number; role: 'user' | 'assistant'; text: string; proactive: boolean; at: string };
 export type Item = { title: string; detail: string };
@@ -49,19 +51,41 @@ async function request<T>(method: string, path: string, body?: object, timeout =
   return data as T;
 }
 
-export async function connect(code: string, platform: string): Promise<void> {
-  const { token } = await request<{ token: string }>('POST', '/pair', { code, platform, name: 'Phone' });
+async function keep({ token }: { token: string }): Promise<void> {
   key = token;
   await write(KEY, token);
 }
+
+async function forget(): Promise<void> {
+  key = null;
+  await write(KEY, null);
+  await forgetGoogle();
+}
+
+/** With a one-time code from Telegram. */
+export const connect = async (code: string, platform: string) => keep(await request('POST', '/pair', { code, platform, name: 'Phone' }));
+
+/** Sign in or sign up, with a token from auth.ts. */
+export const startSession = async (id_token: string, platform: string) =>
+  keep(await request('POST', '/session', { id_token, platform, name: 'Phone', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? '' }));
+
+/** `login` is null for a phone that was connected with a code and has no login yet. */
+export type Account = { login: string | null; telegram: boolean };
+export const getAccount = () => request<Account>('GET', '/account');
+export const addLogin = (id_token: string) => request('POST', '/account/login', { id_token });
 
 export async function disconnect(): Promise<void> {
   try {
     await request('DELETE', '/device');
   } finally {
-    key = null;
-    await write(KEY, null);
+    await forget();
   }
+}
+
+/** Deletes everything on the server. Throws, and keeps this phone signed in, when that didn't work. */
+export async function deleteAccount(): Promise<void> {
+  await request('DELETE', '/account', undefined, 60_000);
+  await forget();
 }
 
 export const getMessages = async () => (await request<{ messages: Message[] }>('GET', '/messages')).messages;

@@ -11,6 +11,7 @@ import posixpath
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import tenant
 from app.models import MemoryNote
 from app.timeutil import utcnow
 
@@ -35,7 +36,7 @@ def normalize(path: str) -> str:
 
 
 async def _get(db: AsyncSession, path: str) -> MemoryNote | None:
-    return await db.get(MemoryNote, path)
+    return await db.get(MemoryNote, (tenant.current(), path))
 
 
 async def _children(db: AsyncSession, prefix: str) -> list[MemoryNote]:

@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 from anthropic.types.beta import BetaMessage  # noqa: E402
 
 from app import db as dbmod  # noqa: E402
+from app import tenant  # noqa: E402
 from app.coach import engine  # noqa: E402
 
 _ids = itertools.count(1)
@@ -65,6 +66,14 @@ class FakeClient:
     def __init__(self, script=()):
         self.messages = FakeMessages(script)
         self.beta = self
+
+
+@pytest.fixture(autouse=True)
+def as_the_owner(request, monkeypatch):
+    """Tests that aren't about accounts run as the owner. Mark a test "no_user" to see the real behavior."""
+    if not request.node.get_closest_marker("no_user"):
+        real = tenant._current
+        monkeypatch.setattr(tenant, "current_or_none", lambda: real.get() or tenant.OWNER_ID)
 
 
 @pytest.fixture

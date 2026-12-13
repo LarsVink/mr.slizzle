@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import tenant
 from app.config import config
 from app.models import CalendarAuth
 from app.timeutil import fmt_local, to_local, utcnow
@@ -31,6 +32,11 @@ class NotConnected(Exception):
 
 class NotConfigured(Exception):
     pass
+
+
+def available() -> bool:
+    """Whether the current user can connect a calendar."""
+    return config.calendar_enabled and tenant.current() == tenant.OWNER_ID
 
 
 def _fernet() -> Fernet:
@@ -60,13 +66,15 @@ def _flow(state: str | None = None):
 
 
 async def start_auth(db: AsyncSession) -> str:
-    """Create a one-time connect URL. The user opens it, signs in with Google, and is sent back to /google/callback."""
+    """Create a one-time connect URL (owner only: Google has to approve the app before others can use it). The user opens it, signs in with Google, and is sent back to /google/callback."""
     if not config.calendar_enabled:
         raise NotConfigured("Google Calendar is not set up on the server yet (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY and a public URL are needed).")
+    if not available():
+        raise NotConfigured("Connecting a calendar isn't possible for this user yet.")
     state = secrets.token_urlsafe(24)
     flow = _flow(state)
     url, _ = flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true")
-    auth = await db.get(CalendarAuth, 1) or CalendarAuth(id=1)
+    auth = await db.get(CalendarAuth, tenant.current()) or CalendarAuth()
     auth.oauth_state = state
     auth.code_verifier = getattr(flow, "code_verifier", None)
     db.add(auth)
@@ -75,7 +83,7 @@ async def start_auth(db: AsyncSession) -> str:
 
 
 async def finish_auth(db: AsyncSession, state: str, code: str) -> None:
-    auth = await db.get(CalendarAuth, 1)
+    auth = await db.get(CalendarAuth, tenant.current())
     if auth is None or not auth.oauth_state or not secrets.compare_digest(auth.oauth_state, state or ""):
         raise ValueError("This link has expired. Ask the coach for a new one.")
     flow = _flow(state)
@@ -95,7 +103,7 @@ async def _credentials(db: AsyncSession):
 
     if not config.calendar_enabled:
         raise NotConnected()
-    auth = await db.get(CalendarAuth, 1)
+    auth = await db.get(CalendarAuth, tenant.current())
     if auth is None or not auth.encrypted_credentials:
         raise NotConnected()
     try:

@@ -136,8 +136,7 @@ async def test_old_messages_drop_out_in_blocks(with_chat):
     starts, sizes = [], []
     async with dbmod.session() as db:
         for i in range(1, 121):
-            db.add(RecentMessage(role="user" if i % 2 else "assistant", text=f"m{i}"))
-            await db.flush()
+            await engine.add_message(db, "user" if i % 2 else "assistant", f"m{i}")
             history = [m for m in await engine._history(db) if m["content"].startswith("m")]
             assert history[-1]["content"] == f"m{i}"
             if i > 50:

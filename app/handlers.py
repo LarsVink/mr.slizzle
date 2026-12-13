@@ -6,19 +6,21 @@ import json
 import logging
 from datetime import date, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app import db as dbmod
-from app import gcal, mobile_api, scheduler, telegram_api, voice
+from app import gcal, limits, mobile_api, scheduler, telegram_api, tenant, voice
 from app.coach import engine
 from app.config import config
 from app.delivery import send_reply
 from app.models import (
+    Account,
     CalendarAuth,
     Checkin,
     Commitment,
     Goal,
+    GuestSpend,
     Habit,
     HabitLapse,
     HabitLog,
@@ -61,6 +63,11 @@ async def handle_update(update: dict) -> None:
     if sender != config.allowed_telegram_user_id:
         log.warning("ignored message from unknown user id %s", sender)
         return
+    with tenant.as_user(tenant.OWNER_ID):  # the Telegram bot is the owner's
+        await _handle_update(update, message)
+
+
+async def _handle_update(update: dict, message: dict) -> None:
     async with dbmod.session() as db:
         db.add(ProcessedUpdate(update_id=update["update_id"]))
         try:
@@ -110,6 +117,8 @@ async def _handle_message(chat_id: int, message: dict) -> None:
             return
 
     await telegram_api.send_chat_action(chat_id, "typing")
+    await limits.touch()
+    await limits.count_message()
     turn = await engine.run_turn(user_text=text, voice=spoken)
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
@@ -229,20 +238,19 @@ async def cost_report() -> str:
         totals["output"] += row.output_tokens
         totals["cache_read"] += row.cache_read_tokens
         totals["cache_write"] += row.cache_write_tokens
-        day_usd = (
-            row.input_tokens * config.price_input
-            + row.output_tokens * config.price_output
-            + row.cache_read_tokens * config.price_cache_read
-            + row.cache_write_tokens * config.price_cache_write
-        ) / 1_000_000
+        day_usd = config.cost_usd(input_tokens=row.input_tokens, output_tokens=row.output_tokens, cache_read=row.cache_read_tokens, cache_write=row.cache_write_tokens)
         usd += day_usd
         if row.requests:
             daily.append((row.day, f"{row.day:%d %b}: ${day_usd:.2f} for {row.requests} requests ({100 * day_usd / row.requests:.1f} cents each)"))
+    async with dbmod.system_session() as db:
+        guests = (await db.execute(select(func.count()).select_from(Account).where(Account.id != tenant.OWNER_ID))).scalar() or 0
+        guest_usd = ((await db.execute(select(func.sum(GuestSpend.micro_usd)).where(GuestSpend.day >= today.replace(day=1)))).scalar() or 0) / 1_000_000
+    others = f"Other people: {guests} account{'s' if guests != 1 else ''}, about ${guest_usd:.2f} this month on top of yours.\n" if guests or guest_usd else ""
     recent = "".join(line + "\n" for _, line in sorted(daily)[-7:])
     return (
-        f"This month: {totals['requests']} AI requests, about ${usd:.2f} for Claude ({config.claude_model}).\n"
+        f"You, this month: {totals['requests']} AI requests, about ${usd:.2f} for Claude ({config.claude_model}).\n"
         f"Tokens: {totals['input']:,} in, {totals['output']:,} out, {totals['cache_read']:,} from cache, {totals['cache_write']:,} saved to cache.\n"
-        f"{recent}"
+        f"{recent}{others}"
         "This is an estimate; the Claude Console shows the real bill. Voice and Railway are billed separately."
     )
 
@@ -270,7 +278,7 @@ async def forget(args: list[str]) -> str:
     target = " ".join(args).lower()
     if target == "calendar":
         async with dbmod.session() as db:
-            auth = await db.get(CalendarAuth, 1)
+            auth = await db.get(CalendarAuth, tenant.current())
             if auth:
                 auth.encrypted_credentials = None
                 auth.connected_at = None
