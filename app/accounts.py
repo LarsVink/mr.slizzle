@@ -1,4 +1,4 @@
-"""Accounts: signing in with Firebase (Google, or email and password) and deleting everything again.
+"""Accounts: signing in with Google, through Firebase, and deleting everything again.
 
 The app signs the person in with Firebase and sends us the resulting ID token. We check that token
 once and give the phone its own key (app.mobile_api). Accounts are matched on Firebase's user id,
@@ -45,7 +45,7 @@ def _verify(id_token: str) -> dict:
 
 
 async def verify(id_token: str) -> dict:
-    """The checked contents of a Firebase ID token. Only people with a confirmed email address get in."""
+    """The checked contents of a Firebase ID token. Only people who signed in with Google get in."""
     if not config.firebase_project:
         raise SignInError("Signing in isn't set up on my server yet.")
     from google.auth.exceptions import TransportError
@@ -58,8 +58,10 @@ async def verify(id_token: str) -> dict:
     except Exception as exc:
         log.warning("sign-in refused: %s", type(exc).__name__)
         raise SignInError("That sign-in didn't work. Try again.") from None
-    if not claims.get("email_verified"):
-        raise SignInError("Confirm your email address first: open the link I sent you, then sign in.")
+    # Also when another way of signing in gets switched on in Firebase by accident.
+    if (claims.get("firebase") or {}).get("sign_in_provider") != "google.com" or not claims.get("email_verified"):
+        log.warning("sign-in refused: not a Google account")
+        raise SignInError("You can only sign in with Google.")
     return claims
 
 

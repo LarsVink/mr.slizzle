@@ -21,7 +21,7 @@ const config: ExpoConfig = {
   name: 'Mr. Slizzle',
   slug: 'mr-slizzle',
   scheme: 'mrslizzle',
-  version: '0.5.0',
+  version: '0.6.0',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
@@ -29,7 +29,7 @@ const config: ExpoConfig = {
   ios: { bundleIdentifier: 'app.mrslizzle', supportsTablet: false },
   android: {
     package: 'app.mrslizzle',
-    versionCode: 8,
+    versionCode: 9,
     softwareKeyboardLayoutMode: 'resize',
     allowBackup: false,
     // Libraries ask for these, but the app doesn't use them.

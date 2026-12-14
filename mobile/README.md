@@ -17,13 +17,13 @@ same server as the Telegram bot, so memory, goals, reminders and chat are shared
 
 ## Signing in
 
-People sign in with Google or email. `src/auth.ts` talks to Firebase Authentication, and the server swaps the result for
+People sign in with Google. `src/auth.ts` talks to Firebase Authentication, and the server swaps the result for
 the phone's own key. The owner can also send `/app` to the bot in Telegram and type the code in the app; Settings > Add a
 login then gives that account a login. `/app off` disconnects the owner's phones.
 
 In the Firebase console, once:
 
-1. Authentication > Sign-in method: switch on Email/Password and Google.
+1. Authentication > Sign-in method: switch on Google, and nothing else. The server refuses other ways of signing in.
 2. Project settings > the Android app: add the SHA-1 fingerprint of the key the app is signed with (`keytool -list -v -keystore ...`).
 3. Download `google-services.json` again, put it in this folder and build.
 

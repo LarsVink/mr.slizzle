@@ -83,7 +83,8 @@ He is meant for people of 16 and older.</p>
 
 <h2>What is stored</h2>
 <ul>
-<li><b>Your login:</b> your email address and a sign-in number. Your password is kept by Google Firebase, never on our server.</li>
+<li><b>Your login:</b> you sign in with your Google account. We keep your email address and a sign-in number, and never see your Google password.
+Google Firebase, which handles signing in, also keeps the name and photo of that Google account.</li>
 <li><b>Your chat:</b> recent messages, deleted after about two days.</li>
 <li><b>What the coach remembers:</b> short daily and weekly summaries and notes about you and what helps you.
 This can include things you tell him about your health, such as your ADHD.</li>

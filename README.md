@@ -122,7 +122,7 @@ Your data sits in your own Railway Postgres. Messages are sent to Anthropic to g
 
 ## Accounts
 
-- Account 1 is the owner: the Telegram bot, the Google Calendar connection and the Claude bill are theirs. Other people sign up in the phone app with Google or email (Firebase Authentication).
+- Account 1 is the owner: the Telegram bot, the Google Calendar connection and the Claude bill are theirs. Other people sign up in the phone app with Google (Firebase Authentication).
 - All personal tables are `Owned` (`app/models.py`). `app/db.py` limits every query to the current user (`app/tenant.py`), and work without a user fails. A new personal table only needs `Owned`; `tests/test_accounts.py` checks the separation.
 - `app/migrate.py` moves a database from before accounts existed, at startup and in one transaction.
 - Guests have the limits above, get no check-ins after two weeks of silence, and can connect a calendar only as a test user, until Google has approved the app (then set `CALENDAR_APPROVED=true`).

@@ -1,6 +1,6 @@
 """The private API for the phone app.
 
-People sign in with Google or email (app.accounts). The owner can also connect a phone with a
+People sign in with Google (app.accounts). The owner can also connect a phone with a
 one-time code from Telegram (/app), and then shares memory, goals, reminders and chat with it.
 Either way the phone gets its own long random key, which says whose data it may see. Only a hash of
 that key is stored here.

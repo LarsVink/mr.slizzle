@@ -239,7 +239,7 @@ async def test_bad_sign_ins_are_refused(client, monkeypatch):
 
 async def test_token_check(database, monkeypatch):
     project = "my-project"
-    good = {"iss": f"https://securetoken.google.com/{project}", "sub": "u1", "email": "a@b.c", "email_verified": True}
+    good = {"iss": f"https://securetoken.google.com/{project}", "sub": "u1", "email": "a@b.c", "email_verified": True, "firebase": {"sign_in_provider": "google.com"}}
     monkeypatch.setattr(accounts, "config", type(config)(firebase_service_account='{"project_id": "my-project"}'))
     from google.oauth2 import id_token
 
@@ -253,7 +253,8 @@ async def test_token_check(database, monkeypatch):
 
     check(good)
     assert (await accounts.verify("t"))["sub"] == "u1" and asked == [project]
-    for change in ({"iss": "https://accounts.google.com"}, {"sub": ""}, {"email_verified": False}, {"email_verified": None}):
+    for change in ({"iss": "https://accounts.google.com"}, {"sub": ""}, {"email_verified": False}, {"email_verified": None},
+                   {"firebase": {"sign_in_provider": "password"}}, {"firebase": None}):
         check({**good, **change})
         with pytest.raises(accounts.SignInError):
             await accounts.verify("t")
