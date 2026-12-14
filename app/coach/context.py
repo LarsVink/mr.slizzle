@@ -15,10 +15,11 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import gcal, tenant, weather
+from app import db as dbmod
+from app import gcal, places, tasks, tenant, weather
 from app.coach import memory_store
 from app.coach.tools import ORIENTATION_STEPS, get_brief_time
-from app.models import Commitment, Goal, Habit, HabitLapse, Reminder, Settings, Step, Summary
+from app.models import Commitment, Goal, Habit, HabitLapse, Place, Reminder, Settings, Step, Summary
 from app.timeutil import fmt_local, local_now, utcnow
 
 log = logging.getLogger(__name__)
@@ -170,9 +171,17 @@ async def build_context(db: AsyncSession, settings: Settings) -> tuple[str, str]
     if recent_done:
         parts.append("Recently completed goals: " + "; ".join(f"#{g.id} {g.title} ({fmt_local(g.completed_at, tz)[:14]})" for g in recent_done))
 
+    # The task list
+    todo, done, waiting = await tasks.lists(db, tz)
+    live.append("On their task list, first one first:\n" + ("\n".join(tasks.describe(t, tz) for t in todo) if todo else "empty"))
+    if done:
+        live.append("Checked off today: " + "; ".join(tasks.describe(t, tz) for t in done))
+    if waiting:
+        live.append("On the list from a later day: " + "; ".join(tasks.describe(t, tz) for t in waiting[:10]))
+
     # Commitments
     open_c = list((await db.execute(select(Commitment).where(Commitment.outcome.is_(None)).order_by(Commitment.due_at).limit(10))).scalars())
-    live.append("Open commitments:\n" + ("\n".join(f"#{c.id} {fmt_local(c.due_at, tz)}: {c.plan}" for c in open_c) if open_c else "none"))
+    live.append("Open commitments:\n" + ("\n".join(f"#{c.id} {fmt_local(c.due_at, tz)}: {c.plan}" + (f" (task #{c.task_id})" if c.task_id else "") for c in open_c) if open_c else "none"))
 
     # Habits
     habits = list((await db.execute(select(Habit).where(Habit.state != "retired").order_by(Habit.id))).scalars())
@@ -191,12 +200,23 @@ async def build_context(db: AsyncSession, settings: Settings) -> tuple[str, str]
     else:
         parts.append("Habits: none yet.")
 
+    # Places
+    known = list((await db.execute(select(Place).order_by(Place.id))).scalars())
+    if known:
+        parts.append("Places their phone notices:\n" + "\n".join(
+            f"#{p.id} {p.name} [{p.kind}]" + (f", counts for habit #{p.habit_id}" if p.habit_id else "") + ("" if p.ready else " (not active: they haven't tapped the button there yet)")
+            for p in known))
+    elif await dbmod.kv_get(db, places.SUPPORTED):
+        parts.append("Places their phone notices: none. Their app can do it.")
+    else:
+        parts.append("Places: their app can't notice places yet. Don't offer it.")
+
     # Upcoming reminders
     upcoming = list((await db.execute(
         select(Reminder).where(Reminder.status == "pending", Reminder.kind.in_(["reminder", "commitment", "checkin", "weekly_review"])).order_by(Reminder.due_at).limit(8)
     )).scalars())
     if upcoming:
-        live.append("Upcoming scheduled messages:\n" + "\n".join(f"#{r.id} {fmt_local(r.due_at, tz)} [{r.kind}] {r.text[:100]}" for r in upcoming))
+        live.append("Upcoming scheduled messages:\n" + "\n".join(f"#{r.id} {fmt_local(r.due_at, tz)} [{r.kind}] {r.text[:100]}" + (f" (task #{r.task_id})" if r.task_id else "") for r in upcoming))
 
     # Due topics
     topics = await due_topics(db, settings)

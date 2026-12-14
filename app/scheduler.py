@@ -14,7 +14,7 @@ from typing import Awaitable, Callable
 from sqlalchemy import delete, select, update
 
 from app import db as dbmod
-from app import gcal, limits, tenant, weather
+from app import gcal, limits, places, tasks, tenant, weather
 from app.coach import engine
 from app.coach.context import due_topics
 from app.coach.tools import CHECKBACK_DAYS, get_brief_time
@@ -26,11 +26,13 @@ from app.models import (
     Habit,
     HabitLapse,
     KeyValue,
+    Place,
     ProcessedUpdate,
     RecentMessage,
     Reminder,
     Settings,
     Summary,
+    Task,
 )
 from app.timeutil import (
     fmt_local,
@@ -56,7 +58,7 @@ BRIEF_QUIET_AFTER = timedelta(minutes=60)  # no random check-in this soon after 
 
 USERS_AT_ONCE = 5
 # Messages he starts himself. Guests don't get these after a long silence or when the day's budget is used up.
-OPTIONAL_KINDS = {"brief", "checkin", "weekly_review", "followup"}
+OPTIONAL_KINDS = {"brief", "checkin", "weekly_review", "followup", "place"}
 
 # deliver(text, kind, quick replies) -> True when sent. Set by app.main.
 Sender = Callable[[str, str, list[str]], Awaitable[bool]]
@@ -204,14 +206,19 @@ async def brief_material(db, settings: Settings, now: datetime) -> str:
     commitments = list((await db.execute(
         select(Commitment).where(Commitment.outcome.is_(None), Commitment.due_at < end).order_by(Commitment.due_at)
     )).scalars())
+    todo, _, _ = await tasks.lists(db, tz, now)
+    listed = {t.id for t in todo}
+    times = {c.task_id: f" | commitment #{c.id} at {fmt_local(c.due_at, tz, with_date=False)}" for c in commitments if c.due_at >= start}
+    commitments = [c for c in commitments if c.task_id not in listed]
     today_c = [c for c in commitments if c.due_at >= start]
     overdue = [c for c in commitments if c.due_at < start]
     reminders = list((await db.execute(
         select(Reminder).where(Reminder.status == "pending", Reminder.kind == "reminder", Reminder.due_at >= start, Reminder.due_at < end).order_by(Reminder.due_at)
     )).scalars())
-    task_lines = [f"- commitment #{c.id} ({fmt_local(c.due_at, tz, with_date=False)}): {c.plan}" for c in today_c]
-    task_lines += [f"- reminder ({fmt_local(r.due_at, tz, with_date=False)}): {r.text}" for r in reminders]
-    parts.append("Tasks today:\n" + ("\n".join(task_lines) if task_lines else "none planned"))
+    task_lines = [f"- task {tasks.describe(t, tz)}{times.get(t.id, '')}" for t in todo]
+    task_lines += [f"- commitment #{c.id} ({fmt_local(c.due_at, tz, with_date=False)}): {c.plan}" for c in today_c]
+    task_lines += [f"- reminder ({fmt_local(r.due_at, tz, with_date=False)}): {r.text}" for r in reminders if r.task_id not in listed]
+    parts.append("Tasks today, in the order of their list:\n" + ("\n".join(task_lines) if task_lines else "none planned"))
     if overdue:
         parts.append("Still open from earlier days:\n" + "\n".join(f"- commitment #{c.id}: {c.plan}" for c in overdue[:5]))
     parts.append(await weather.report(db, tz))
@@ -279,7 +286,8 @@ async def nightly(today: date, now: datetime | None = None) -> None:
     async with dbmod.session() as db:
         cutoff = now - timedelta(hours=engine.BUFFER_HOURS)
         await db.execute(delete(RecentMessage).where(RecentMessage.created_at < cutoff))
-        await db.execute(delete(Reminder).where(Reminder.status.in_(["sent", "cancelled", "skipped"]), Reminder.due_at < now - timedelta(days=30)))
+        await db.execute(delete(Reminder).where(Reminder.status.in_(["sent", "cancelled", "skipped", tasks.PAUSED_BY_TASK]), Reminder.due_at < now - timedelta(days=30)))
+        await db.execute(delete(Task).where(Task.status.in_(["done", "removed"]), Task.done_at < now - timedelta(days=30)))
         await db.commit()
     lapsed = await detect_lapses(now)
     if lapsed:
@@ -348,7 +356,7 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
             "Morning brief. Write one short message (about 60 to 120 words) that gets them oriented for today:\n"
             "- the weather in one line, with what it means for them (umbrella, jacket, a good window for a walk);\n"
             "- today's appointments with their times, in order;\n"
-            "- today's tasks and commitments. For reminders and commitments whose time you picked yourself, name the task but not the time, unless their preferences say they want times;\n"
+            "- what's on their task list. The app already shows the whole list, so with more than three, name the first one and say how many others wait. For reminders and commitments whose time you picked yourself, name the task but not the time, unless their preferences say they want times;\n"
             "- end with the one thing to start with, or a light question about it.\n"
             "Plain text; a short list is fine here. Skip empty parts rather than saying 'nothing'; on an empty day, say it's open and suggest one small thing from their goals. "
             "If no weather place is saved, end by asking which town they're in instead. Your personality can show in one line, not more.\n\n"
@@ -382,6 +390,12 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
             "(a single word or emoji is fine). No guilt."
             + (" This is the last follow-up: make clear it is fine to pick this up later." if last else "")
             + " If the conversation shows it is no longer needed, reply with [[SKIP]]."
+        )
+    if reminder.kind == "place":
+        return (
+            f"Their phone noticed that they just arrived at the shop '{reminder.text}'. From their task list and the recent chat, write one short message "
+            "with everything they can get at this shop, named plainly, so it reads at a glance while walking in. Only things that clearly fit this shop. "
+            "Add quick replies Done, Not yet, Later. Don't explain that you saw where they are. If there is nothing to get here, reply with exactly [[SKIP]]."
         )
     if reminder.kind == "commitment":
         if reminder.text.startswith("NUDGE"):
@@ -427,6 +441,17 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
                 db.add(Reminder(kind=reminder.kind, due_at=nxt, text=reminder.text, repeat=reminder.repeat, follow_up=reminder.follow_up))
                 reminder.repeat = "none"
 
+        if reminder.kind == "visit":  # says nothing, so it doesn't matter whether messages are paused or it's late
+            place = await db.get(Place, reminder.place_id)
+            counted = place is not None and await places.visited(db, settings, place)
+            reminder.status, reminder.sent_at = "sent" if counted else "skipped", now
+            await db.commit()
+            return "visit checked off" if counted else "visit already counted"
+        if reminder.kind == "place" and now - reminder.due_at > 2 * places.FRESH:
+            reminder.status = "skipped"
+            await db.commit()
+            return "too late for the shop"
+
         if not await reachable(db, settings, reminder.kind):
             reminder.status = "skipped"
             await db.commit()
@@ -443,10 +468,10 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
             return "paused"
 
         if in_quiet_hours(now, tz, settings.quiet_start, settings.quiet_end):
-            if reminder.kind == "followup":
+            if reminder.kind in ("followup", "place"):
                 reminder.status = "skipped"
                 await db.commit()
-                return "followup in quiet hours, dropped"
+                return f"{reminder.kind} in quiet hours, dropped"
             reminder.due_at = next_quiet_end(now, tz, settings.quiet_end) + timedelta(minutes=random.randint(0, 20))
             reminder.status = "pending"
             await db.commit()

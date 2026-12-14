@@ -121,6 +121,8 @@ export function useListening(onDone: (text: string) => void, onProblem: (text: s
   return { listening, heard, volume, start, finish, cancel };
 }
 
+export type Listening = ReturnType<typeof useListening>;
+
 const READ_ALOUD = 'read-aloud';
 export const getReadAloud = async () => (await read(READ_ALOUD)) !== 'off';
 export const setReadAloud = (on: boolean) => write(READ_ALOUD, on ? 'on' : 'off');

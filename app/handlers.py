@@ -15,6 +15,8 @@ from app.coach import engine
 from app.config import config
 from app.delivery import send_reply
 from app.models import (
+    Place,
+    Task,
     Account,
     CalendarAuth,
     Checkin,
@@ -52,7 +54,7 @@ HELP_TEXT = (
     "You can also just ask: \"what do you know about me?\", \"forget that I ...\", \"remind me at 3 to ...\"."
 )
 
-USER_DATA_TABLES = [Step, Commitment, HabitLog, HabitLapse, Reminder, Checkin, Goal, Habit, MemoryNote, Summary, RecentMessage]
+USER_DATA_TABLES = [Task, Place, Step, Commitment, HabitLog, HabitLapse, Reminder, Checkin, Goal, Habit, MemoryNote, Summary, RecentMessage]
 
 
 async def handle_update(update: dict) -> None:

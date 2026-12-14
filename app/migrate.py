@@ -52,3 +52,8 @@ def before_create(conn: Connection) -> None:
         conn.execute(text("ALTER TABLE recent_messages ADD COLUMN replies JSON NOT NULL DEFAULT '[]'"))
     if "usage_daily" in tables and "messages" not in columns("usage_daily"):
         conn.execute(text("ALTER TABLE usage_daily ADD COLUMN messages INTEGER NOT NULL DEFAULT 0"))
+    for table, column in (("commitments", "task_id"), ("reminders", "task_id"), ("reminders", "place_id")):
+        if table in tables and column not in columns(table):
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER"))
+    if "reminders" in tables:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_reminders_task_id ON reminders (task_id)"))

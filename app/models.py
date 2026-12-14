@@ -143,6 +143,41 @@ class Step(Owned, Base):
     done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class Task(Owned, Base):
+    """Something on the task list (app.tasks)."""
+
+    __tablename__ = "tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(200))
+    first_step: Mapped[str] = mapped_column(String(200), default="")
+    # "open", "done", "removed"
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)  # lowest first; that one is where to start
+    hidden_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # "not today"
+    note: Mapped[str] = mapped_column(String(200), default="")  # shown when done, e.g. how he knew
+    automatic: Mapped[bool] = mapped_column(Boolean, default=False)  # added by him for a visit he noticed
+    place_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # done by being at this place
+    habit_log_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # what checking it off logged, for undo
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Place(Owned, Base):
+    """A place the phone notices (app.places). Where it is, only the phone knows."""
+
+    __tablename__ = "places"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(60))
+    kind: Mapped[str] = mapped_column(String(16))  # "visit" or "shop"
+    habit_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # logged by a visit
+    ready: Mapped[bool] = mapped_column(Boolean, default=False)  # the phone has saved the spot
+    asked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    entered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # while they are there
+    last_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # last visit counted, or shop message sent
+
+
 class Commitment(Owned, Base):
     """An if-then plan with a time, and what happened."""
 
@@ -153,9 +188,10 @@ class Commitment(Owned, Base):
     habit_id: Mapped[int | None] = mapped_column(ForeignKey("habits.id", ondelete="SET NULL"), nullable=True)
     plan: Mapped[str] = mapped_column(Text)
     due_at: Mapped[datetime] = mapped_column(DateTime, index=True)
-    # None (open), "done", "partly", "not_done", "rescheduled"
+    # None (open), "done", "partly", "not_done", "rescheduled", "dropped" (its task was removed)
     outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
     obstacle: Mapped[str] = mapped_column(Text, default="")
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -207,17 +243,20 @@ class Reminder(Owned, Base):
     __tablename__ = "reminders"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    # "checkin", "followup", "reminder", "commitment", "weekly_review"
+    # "checkin", "followup", "reminder", "commitment", "weekly_review", "brief",
+    # "visit" (check off a visit, says nothing), "place" (they arrived at a shop)
     kind: Mapped[str] = mapped_column(String(16), index=True)
     due_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     text: Mapped[str] = mapped_column(Text, default="")
-    # "pending", "sending", "sent", "cancelled", "skipped"
+    # "pending", "sending", "sent", "cancelled", "skipped", "task_done" (stopped by checking off its task)
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     repeat: Mapped[str] = mapped_column(String(16), default="none")  # "none", "daily", "weekdays", "weekly"
     follow_up: Mapped[bool] = mapped_column(Boolean, default=True)
     chain_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     followup_index: Mapped[int] = mapped_column(Integer, default=0)
     commitment_id: Mapped[int | None] = mapped_column(ForeignKey("commitments.id", ondelete="SET NULL"), nullable=True)
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    place_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

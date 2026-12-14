@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import db as dbmod
-from app import gcal, weather
+from app import gcal, habits, places, tasks, weather
 from app.coach import memory_store, skills
 from app.models import (
     Checkin,
@@ -25,12 +25,14 @@ from app.models import (
     HabitLapse,
     HabitLog,
     MemoryNote,
+    Place,
     Reminder,
     Settings,
     Step,
     Summary,
+    Task,
 )
-from app.timeutil import fmt_local, is_valid_timezone, parse_user_datetime, utcnow
+from app.timeutil import fmt_local, is_valid_timezone, local_today, parse_user_datetime, to_local, utcnow
 
 MAX_ACTIVE_GOALS = 3
 CHECKBACK_DAYS = [7, 21, 60]  # after completion: about 1 week, 3 weeks, 2 months
@@ -83,6 +85,20 @@ async def _habit(ctx: ToolContext, habit_id) -> Habit:
     if habit is None:
         raise ToolError(f"No habit with id {habit_id}.")
     return habit
+
+
+async def _task(ctx: ToolContext, task_id) -> Task:
+    task = await ctx.db.get(Task, int(task_id or 0))
+    if task is None:
+        raise ToolError(f"No task with id {task_id}.")
+    return task
+
+
+async def _place(ctx: ToolContext, place_id) -> Place:
+    place = await ctx.db.get(Place, int(place_id or 0))
+    if place is None:
+        raise ToolError(f"No place with id {place_id}.")
+    return place
 
 
 async def _count_active_goals(ctx: ToolContext, exclude_id: int | None = None) -> int:
@@ -250,6 +266,91 @@ async def update_step(ctx: ToolContext, args: dict) -> str:
     return f"Updated step #{step.id}."
 
 
+# ---------------------------------------------------------------- the task list
+
+
+def _day(ctx: ToolContext, value: str):
+    """A local date, or None when it is today or earlier."""
+    day = to_local(_when(ctx, value, "not_before"), ctx.tz).date()
+    return day if day > local_today(ctx.tz) else None
+
+
+async def add_task(ctx: ToolContext, args: dict) -> str:
+    title = tasks.clean(args.get("title"))
+    if not title:
+        raise ToolError("title is required.")
+    todo, _, waiting = await tasks.lists(ctx.db, ctx.tz)
+    same = next((t for t in todo + waiting if t.title.lower() == title.lower()), None)
+    if same:
+        raise ToolError(f"That is already on the list as task #{same.id}. Change it with update_task if needed.")
+    place = await _place(ctx, args["place_id"]) if args.get("place_id") else None
+    day = _day(ctx, args["not_before"]) if args.get("not_before") else None
+    task = await tasks.add(ctx.db, title, args.get("first_step", ""), tasks.day_start(day, ctx.tz) if day else None, place.id if place else None)
+    if args.get("start_with_this"):
+        hidden = task.hidden_until
+        await tasks.start_with(ctx.db, task)
+        task.hidden_until = hidden
+    return f"Task #{task.id} is on the list" + (f" from {day}." if day else ".")
+
+
+async def update_task(ctx: ToolContext, args: dict) -> str:
+    task = await _task(ctx, args.get("task_id"))
+    extra = ""
+    if args.get("title"):
+        task.title = tasks.clean(args["title"])
+    if args.get("first_step") is not None:
+        task.first_step = tasks.clean(args["first_step"])
+    if args.get("place_id"):
+        task.place_id = (await _place(ctx, args["place_id"])).id
+    status = args.get("status")
+    if status == "done":
+        extra = await tasks.complete(ctx.db, task)
+    elif status == "open":
+        await tasks.reopen(ctx.db, task)
+    elif status == "removed":
+        await tasks.remove(ctx.db, task)
+    elif status:
+        raise ToolError("status must be done, open or removed.")
+    if args.get("start_with_this"):
+        await tasks.start_with(ctx.db, task)
+    if args.get("not_before"):
+        day = _day(ctx, args["not_before"])
+        if day:
+            await tasks.not_before(ctx.db, task, day, ctx.tz)
+        else:
+            task.hidden_until = None
+    return f"Updated task #{task.id}. {extra}".strip()
+
+
+# ---------------------------------------------------------------- places
+
+
+async def save_place(ctx: ToolContext, args: dict) -> str:
+    name = " ".join((args.get("name") or "").split())[:60]
+    kind = args.get("kind")
+    if not name or kind not in ("visit", "shop"):
+        raise ToolError("name is required, and kind must be visit or shop.")
+    if not await dbmod.kv_get(ctx.db, places.SUPPORTED):
+        raise ToolError("Their app can't notice places yet: it needs the newest version. Nothing was saved.")
+    habit = await _habit(ctx, args["habit_id"]) if args.get("habit_id") else None
+    place = await places.by_name(ctx.db, name)
+    if place is None:
+        place = Place(name=name, kind=kind)
+        ctx.db.add(place)
+    place.kind, place.habit_id, place.ready, place.asked_at = kind, habit.id if habit else place.habit_id, False, utcnow()
+    await ctx.db.flush()
+    return (
+        f"Place #{place.id} '{name}' is noted. A button now appears under your message in the app; they tap it while they are standing there, "
+        "and the phone asks for location permission. It only works once they have done that. Tell them in a few words to tap it when they are at the place."
+    )
+
+
+async def forget_place(ctx: ToolContext, args: dict) -> str:
+    place = await _place(ctx, args.get("place_id"))
+    await places.forget(ctx.db, place)
+    return f"Forgot '{place.name}'. The phone stops noticing it the next time the app opens."
+
+
 # ---------------------------------------------------------------- commitments
 
 
@@ -266,16 +367,26 @@ async def create_commitment(ctx: ToolContext, args: dict) -> str:
         await _goal(ctx, goal_id)
     if habit_id:
         await _habit(ctx, habit_id)
-    commitment = Commitment(plan=plan, due_at=due, goal_id=int(goal_id) if goal_id else None, habit_id=int(habit_id) if habit_id else None)
+    day = to_local(due, ctx.tz).date()
+    if args.get("task_id"):
+        task = await _task(ctx, args["task_id"])
+        if task.status != "open":
+            raise ToolError(f"Task #{task.id} is not open any more.")
+    else:
+        start = tasks.day_start(day, ctx.tz) if day > local_today(ctx.tz) else None
+        task = await tasks.add(ctx.db, args.get("title") or plan, args.get("first_step", ""), start)
+    commitment = Commitment(
+        plan=plan, due_at=due, goal_id=int(goal_id) if goal_id else None, habit_id=int(habit_id) if habit_id else None, task_id=task.id
+    )
     ctx.db.add(commitment)
     await ctx.db.flush()
     nudge = args.get("nudge", True)
     check_after = int(args.get("check_after_minutes", 90))
     if nudge:
-        ctx.db.add(Reminder(kind="commitment", due_at=due, text=f"NUDGE for commitment #{commitment.id}: {plan}", follow_up=False, commitment_id=commitment.id))
-    ctx.db.add(Reminder(kind="commitment", due_at=due + timedelta(minutes=max(15, check_after)), text=f"CHECK how commitment #{commitment.id} went: {plan}", follow_up=True, commitment_id=commitment.id))
+        ctx.db.add(Reminder(kind="commitment", due_at=due, text=f"NUDGE for commitment #{commitment.id}: {plan}", follow_up=False, commitment_id=commitment.id, task_id=task.id))
+    ctx.db.add(Reminder(kind="commitment", due_at=due + timedelta(minutes=max(15, check_after)), text=f"CHECK how commitment #{commitment.id} went: {plan}", follow_up=True, commitment_id=commitment.id, task_id=task.id))
     when = fmt_local(due, ctx.tz)
-    return f"Commitment #{commitment.id} saved for {when}. " + ("A nudge goes out then, " if nudge else "") + f"a check {check_after} minutes later."
+    return f"Commitment #{commitment.id} saved for {when}, as task #{task.id} on the list. " + ("A nudge goes out then, " if nudge else "") + f"a check {check_after} minutes later."
 
 
 async def record_outcome(ctx: ToolContext, args: dict) -> str:
@@ -285,18 +396,26 @@ async def record_outcome(ctx: ToolContext, args: dict) -> str:
     outcome = args.get("outcome")
     if outcome not in ("done", "partly", "not_done", "rescheduled"):
         raise ToolError("outcome must be done, partly, not_done or rescheduled.")
-    commitment.outcome = outcome
-    commitment.obstacle = args.get("obstacle", "") or commitment.obstacle
-    commitment.resolved_at = utcnow()
-    pending = (await ctx.db.execute(select(Reminder).where(Reminder.commitment_id == commitment.id, Reminder.status == "pending"))).scalars()
-    for reminder in pending:
-        reminder.status = "cancelled"
     extra = ""
-    if commitment.habit_id and outcome in ("done", "partly"):
-        extra = " " + await _log_habit(ctx, await _habit(ctx, commitment.habit_id), "via commitment")
+    task = await ctx.db.get(Task, commitment.task_id) if commitment.task_id else None
+    commitment.obstacle = args.get("obstacle", "") or commitment.obstacle
+    if outcome == "done" and task and task.status != "removed":
+        # Also settles the commitment, its nudges and its habit, unless the user checked it off before.
+        extra = " " + await tasks.complete(ctx.db, task)
+        if commitment.outcome != "done":
+            commitment.outcome, commitment.resolved_at = "done", utcnow()
+    else:
+        counted = commitment.outcome in ("done", "partly")
+        commitment.outcome, commitment.resolved_at = outcome, utcnow()
+        for reminder in (await ctx.db.execute(select(Reminder).where(Reminder.commitment_id == commitment.id, Reminder.status == "pending"))).scalars():
+            reminder.status = "cancelled"
+        if commitment.habit_id and outcome in ("done", "partly") and not counted:
+            extra = " " + await _log_habit(ctx, await _habit(ctx, commitment.habit_id), "via commitment")
+        if task and task.status == "open":
+            extra += f" Task #{task.id} stays on the list."
     if outcome == "not_done":
         extra += " Not done is information, not failure: find what got in the way and make the next step smaller or move the time."
-    return f"Recorded outcome '{outcome}' for commitment #{commitment.id}.{extra}"
+    return f"Recorded outcome '{outcome}' for commitment #{commitment.id}.{extra.rstrip()}"
 
 
 # ---------------------------------------------------------------- habits
@@ -333,37 +452,7 @@ async def update_habit(ctx: ToolContext, args: dict) -> str:
 
 
 async def _log_habit(ctx: ToolContext, habit: Habit, note: str = "", when=None) -> str:
-    when = when or utcnow()
-    ctx.db.add(HabitLog(habit_id=habit.id, done_at=when, note=note))
-    if habit.last_done_at is None or when > habit.last_done_at:
-        habit.last_done_at = when
-    message = f"Logged '{habit.name}'."
-    if habit.state in ("lapsed", "paused"):
-        lapse = (await ctx.db.execute(
-            select(HabitLapse).where(HabitLapse.habit_id == habit.id, HabitLapse.ended_at.is_(None)).order_by(HabitLapse.started_at.desc())
-        )).scalars().first()
-        habit.state = "active"
-        habit.state_changed_at = utcnow()
-        habit.next_nudge_at = None
-        habit.nudge_count = 0
-        habit.revisit_at = None
-        if lapse:
-            lapse.ended_at = when
-            lapse.restart_note = note
-            gap = (when - lapse.started_at).days
-            previous = (await ctx.db.execute(
-                select(HabitLapse).where(HabitLapse.habit_id == habit.id, HabitLapse.ended_at.is_not(None), HabitLapse.id != lapse.id).order_by(HabitLapse.ended_at.desc())
-            )).scalars().first()
-            message += f" RESTARTED after a gap of {gap} day(s)."
-            if previous:
-                prev_gap = (previous.ended_at - previous.started_at).days
-                if gap < prev_gap:
-                    message += f" That is shorter than the last gap ({prev_gap} days): celebrate this, it is the real progress."
-                else:
-                    message += f" The last gap was {prev_gap} days. Restarting at all is what counts; look at what helped this time."
-        else:
-            message += " Restarted."
-    return message
+    return (await habits.log(ctx.db, habit, note, when))[1]
 
 
 async def log_habit(ctx: ToolContext, args: dict) -> str:
@@ -420,7 +509,13 @@ async def set_reminder(ctx: ToolContext, args: dict) -> str:
     repeat = args.get("repeat", "none")
     if repeat not in ("none", "daily", "weekdays", "weekly"):
         raise ToolError("repeat must be none, daily, weekdays or weekly.")
-    reminder = Reminder(kind="reminder", due_at=due, text=text, repeat=repeat, follow_up=bool(args.get("follow_up", True)))
+    task = await _task(ctx, args["task_id"]) if args.get("task_id") else None
+    if task and task.status != "open":
+        raise ToolError(f"Task #{task.id} is not open any more.")
+    reminder = Reminder(
+        kind="reminder", due_at=due, text=text, repeat=repeat, follow_up=bool(args.get("follow_up", True)),
+        task_id=task.id if task and repeat == "none" else None,  # checking off a task once shouldn't end a repeating reminder
+    )
     ctx.db.add(reminder)
     await ctx.db.flush()
     return f"Reminder #{reminder.id} set for {fmt_local(due, ctx.tz)}" + (f", repeating {repeat}." if repeat != "none" else ".")
@@ -428,7 +523,7 @@ async def set_reminder(ctx: ToolContext, args: dict) -> str:
 
 async def list_reminders(ctx: ToolContext, args: dict) -> str:
     rows = list((await ctx.db.execute(
-        select(Reminder).where(Reminder.status == "pending", Reminder.kind != "followup").order_by(Reminder.due_at).limit(30)
+        select(Reminder).where(Reminder.status == "pending", Reminder.kind.not_in(["followup", "visit", "place"])).order_by(Reminder.due_at).limit(30)
     )).scalars())
     if not rows:
         return "No upcoming reminders."
@@ -639,9 +734,34 @@ TOOL_DEFINITIONS: list[dict] = [
     _tool("add_step", "Add a small next step under a goal. Small enough to start today.", {"goal_id": I, "text": S}, ["goal_id", "text"]),
     _tool("update_step", "Mark a step done or dropped, or reword it.", {"step_id": I, "status": {"type": "string", "enum": ["open", "done", "dropped"]}, "text": S}, ["step_id"]),
     _tool(
+        "add_task",
+        "Put something on the user's task list, which they see in the app and check off themselves. Open tasks carry over to the next day on their own.",
+        {
+            "title": {"type": "string", "description": "2 to 5 words, starting with a verb, in the user's words: 'Call the dentist'"},
+            "first_step": {"type": "string", "description": "The tiniest way to begin, under 8 words: 'Open the number, nothing else'"},
+            "not_before": {**WHEN, "description": "Only if it can't or shouldn't be done yet: the local day it should appear, e.g. 2026-12-11T00:00"},
+            "start_with_this": {"type": "boolean", "description": "Put it at the top, as the one to start with"},
+            "place_id": {"type": "integer", "description": "Only if simply being at this saved place completes it"},
+        },
+        ["title"],
+    ),
+    _tool(
+        "update_task",
+        "Change a task on the list: check it off, reopen or remove it, reword it, give it a smaller first step, move it to the top, or keep it off the list until a day. Checking it off also stops its nudges.",
+        {"task_id": I, "status": {"type": "string", "enum": ["done", "open", "removed"]}, "title": S, "first_step": S, "start_with_this": B, "not_before": WHEN, "place_id": I},
+        ["task_id"],
+    ),
+    _tool(
+        "save_place",
+        "Let the user's phone notice a place, after they agreed. kind 'visit': being there for 20 minutes is the achievement, such as the gym; it gets checked off by itself. kind 'shop': you get a turn when they arrive, to send what they need there. Also use it to set a place again at a new spot.",
+        {"name": {"type": "string", "description": "Short, as it fits after 'I'm at': 'the gym', 'Lidl'"}, "kind": {"type": "string", "enum": ["visit", "shop"]}, "habit_id": {"type": "integer", "description": "The habit a visit counts for"}},
+        ["name", "kind"],
+    ),
+    _tool("forget_place", "Stop noticing a place.", {"place_id": I}, ["place_id"]),
+    _tool(
         "create_commitment",
-        "Save an if-then commitment with a time ('At 14:00, after lunch, I open the doc and write the heading'). Sends a nudge at due_at and a check afterwards.",
-        {"plan": S, "due_at": WHEN, "goal_id": I, "habit_id": I, "nudge": B, "check_after_minutes": I},
+        "Save an if-then commitment with a time ('At 14:00, after lunch, I open the doc and write the heading'). Sends a nudge at due_at and a check afterwards. It belongs to a task: pass task_id if it is already on the list, otherwise title (2 to 5 words) and first_step for a new one.",
+        {"plan": S, "due_at": WHEN, "task_id": I, "title": S, "first_step": S, "goal_id": I, "habit_id": I, "nudge": B, "check_after_minutes": I},
         ["plan", "due_at"],
     ),
     _tool(
@@ -667,8 +787,8 @@ TOOL_DEFINITIONS: list[dict] = [
     _tool("list_habits", "List habits with state, last done time and gap history.", {}),
     _tool(
         "set_reminder",
-        "Set a reminder message for later. Also use it, without being asked, to check back on something the user started or announced that has a later step (laundry in the washer: ask if it is hung up). follow_up=true means up to 3 gentle follow-ups if the user does not answer.",
-        {"text": S, "due_at": WHEN, "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly"]}, "follow_up": B},
+        "Set a reminder message for later. Also use it, without being asked, to check back on something the user started or announced that has a later step (laundry in the washer: ask if it is hung up). follow_up=true means up to 3 gentle follow-ups if the user does not answer. Pass task_id when it is about a task on the list, so it stops once they check that off.",
+        {"text": S, "task_id": I, "due_at": WHEN, "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly"]}, "follow_up": B},
         ["text", "due_at"],
     ),
     _tool("list_reminders", "List upcoming reminders and check-ins.", {}),
@@ -719,6 +839,10 @@ HANDLERS: dict[str, Handler] = {
     "list_goals": list_goals,
     "add_step": add_step,
     "update_step": update_step,
+    "add_task": add_task,
+    "update_task": update_task,
+    "save_place": save_place,
+    "forget_place": forget_place,
     "create_commitment": create_commitment,
     "record_outcome": record_outcome,
     "create_habit": create_habit,

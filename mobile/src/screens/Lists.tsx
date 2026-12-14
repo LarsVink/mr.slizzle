@@ -1,28 +1,11 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, StyleSheet, Text, View } from 'react-native';
 import { deleteAccount, disconnect, getAccount, getTracking, NotConnected, PRIVACY, type Account, type Item, type Tracking as Data } from '../api';
 import { setUpNotifications } from '../notifications';
+import { dropPlace, placeStatus } from '../places';
 import { color, type } from '../theme';
-import { BigButton, IconButton, Row, type IconName } from '../ui';
+import { BigButton, IconButton, Page, Row, type IconName } from '../ui';
 import { getPause, getReadAloud, pauses, setPause, setReadAloud, type Pause } from '../voice';
-
-const Page = (p: { title: string; onBack: () => void; right?: ReactNode; refresh?: { busy: boolean; run: () => void }; children: ReactNode }) => (
-  <View style={{ flex: 1 }}>
-    <View style={s.bar}>
-      <IconButton icon="back" label="Back" onPress={p.onBack} />
-      {p.right}
-    </View>
-    <ScrollView
-      contentContainerStyle={s.list}
-      refreshControl={p.refresh ? <RefreshControl refreshing={p.refresh.busy} onRefresh={p.refresh.run} tintColor={color.ink} /> : undefined}
-    >
-      <Text style={[type.headline, s.title]} accessibilityRole="header">
-        {p.title}
-      </Text>
-      {p.children}
-    </ScrollView>
-  </View>
-);
 
 const Group = ({ label, items, icon, empty }: { label: string; items: Item[]; icon: (item: Item) => IconName; empty: string }) => (
   <View style={{ gap: 8 }}>
@@ -63,7 +46,6 @@ export function Tracking(p: { onBack: () => void; onSettings: () => void; onDisc
       {data?.paused && <Row title="Paused" detail="No nudges until you tell me to start again." />}
       {data && (
         <>
-          <Group label="Today" items={data.today} icon={(i) => (i as Data['today'][number]).kind} empty="Nothing planned. Tell me something and I'll hold on to it." />
           <Group label="Goals" items={data.goals} icon={() => 'goal'} empty="No goals yet. We can make a small one." />
           <Group label="Habits" items={data.habits} icon={() => 'habit'} empty="No habits yet." />
         </>
@@ -79,13 +61,15 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
   const [pause, setPauseState] = useState<Pause | null>(null);
   const [nudges, setNudges] = useState<boolean | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
-  const [sure, setSure] = useState<'leave' | 'delete' | null>(null);
+  const [sure, setSure] = useState<'leave' | 'delete' | 'places' | null>(null);
+  const [noticed, setNoticed] = useState<Awaited<ReturnType<typeof placeStatus>> | null>(null);
   const [problem, setProblem] = useState('');
   const { onDisconnected } = p;
   useEffect(() => {
     void getReadAloud().then(setAloud);
     void getPause().then(setPauseState);
     void setUpNotifications().then(setNudges).catch(() => setNudges(false));
+    void placeStatus().then(setNoticed).catch(() => {});
     getAccount()
       .then(setAccount)
       .catch((error) => (error instanceof NotConnected ? onDisconnected() : setProblem((error as Error).message)));
@@ -101,6 +85,18 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
       setSure(null);
       setProblem((error as Error).message);
     }
+  };
+
+  const forgetPlaces = async () => {
+    setProblem('');
+    try {
+      for (const place of noticed?.places ?? []) await dropPlace(place.id);
+    } catch (error) {
+      if (error instanceof NotConnected) return onDisconnected();
+      setProblem((error as Error).message);
+    }
+    setSure(null);
+    void placeStatus().then(setNoticed).catch(() => {});
   };
 
   return (
@@ -131,6 +127,13 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
         }}
       />
       <Row title="Nudges" value={nudges === null || !account ? '' : account.telegram ? (nudges ? 'Here and Telegram' : 'In Telegram') : nudges ? 'On' : 'Off'} onPress={nudges === false ? () => void Linking.openSettings() : undefined} />
+      {!!noticed?.places.length && (
+        <Row
+          title={sure === 'places' ? 'Tap again to stop noticing' : 'Places I notice'}
+          detail={noticed.allowed ? noticed.places.map((place) => place.name).join(', ') : 'Off: your phone doesn\'t allow location all the time'}
+          onPress={() => (!noticed.allowed ? void Linking.openSettings() : sure === 'places' ? void forgetPlaces() : setSure('places'))}
+        />
+      )}
       <Row
         title={sure === 'leave' ? 'Tap again to sign out' : 'Sign out on this phone'}
         detail={sure === 'leave' ? (account?.login ? 'Nothing is deleted. Sign in again to come back.' : "Nothing is deleted, but without a login you need a new code to come back.") : undefined}
@@ -149,9 +152,6 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
 }
 
 const s = StyleSheet.create({
-  bar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 10, paddingBottom: 4 },
-  list: { paddingHorizontal: 20, paddingBottom: 28, gap: 8 },
-  title: { paddingHorizontal: 8, paddingTop: 14, paddingBottom: 8 },
   group: { paddingHorizontal: 8, paddingTop: 10 },
   empty: { paddingHorizontal: 8, color: color.inkSoft },
   note: { paddingHorizontal: 8, paddingTop: 10 },

@@ -68,7 +68,7 @@ def _own_new_rows(session, flush_context, instances) -> None:
 
 async def init_db() -> None:
     """Create missing tables, move an older single-user database over, and make sure the owner exists."""
-    from app import migrate
+    from app import migrate, tasks
 
     async with engine.begin() as conn:
         await conn.run_sync(migrate.before_create)
@@ -87,6 +87,7 @@ async def init_db() -> None:
             if await db.get(CalendarAuth, tenant.OWNER_ID) is None:
                 db.add(CalendarAuth())
             await db.commit()
+    await tasks.adopt_commitments()
 
 
 @asynccontextmanager

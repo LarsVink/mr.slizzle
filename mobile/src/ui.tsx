@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { color, type } from './theme';
 
@@ -95,7 +95,32 @@ export const Row = (p: { icon?: IconName; title: string; detail?: string; value?
   );
 };
 
+export const Page = (p: { title: string; onBack: () => void; right?: ReactNode; refresh?: { busy: boolean; run: () => void }; footer?: ReactNode; children: ReactNode }) => (
+  <View style={{ flex: 1 }}>
+    <View style={s.bar}>
+      <IconButton icon="back" label="Back" onPress={p.onBack} />
+      {p.right}
+    </View>
+    <ScrollView
+      style={{ flex: 1 }}
+      contentContainerStyle={s.list}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={p.refresh ? <RefreshControl refreshing={p.refresh.busy} onRefresh={p.refresh.run} tintColor={color.ink} /> : undefined}
+    >
+      <Text style={[type.headline, s.title]} accessibilityRole="header">
+        {p.title}
+      </Text>
+      {p.children}
+    </ScrollView>
+    {p.footer && <View style={s.footer}>{p.footer}</View>}
+  </View>
+);
+
 const s = StyleSheet.create({
+  bar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 10, paddingBottom: 4 },
+  list: { flexGrow: 1, paddingHorizontal: 20, paddingBottom: 28, gap: 8 },
+  title: { paddingHorizontal: 8, paddingTop: 14, paddingBottom: 8 },
+  footer: { paddingHorizontal: 20, paddingBottom: 14 },
   round: { borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   big: { backgroundColor: color.ink, borderRadius: 32, minHeight: 64, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
   row: { flexDirection: 'row', alignItems: 'center', backgroundColor: color.paper, borderRadius: 24, gap: 14 },

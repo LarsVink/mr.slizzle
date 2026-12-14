@@ -4,10 +4,11 @@ One Expo (React Native) codebase with a separate build for Android and for iPhon
 same server as the Telegram bot, so memory, goals, reminders and chat are shared.
 
 - `App.tsx`: which screen is showing
-- `src/screens`: connect, home and chat (`Talk`), tracking and phone settings (`Lists`)
+- `src/screens`: connect, home and chat (`Talk`), the task list (`Today`), goals, habits and phone settings (`Lists`), saving a place (`Spot`)
 - `src/Face.tsx`: Mr. Slizzle and his four moods
 - `src/voice.ts`: listening and reading aloud, both done by the phone
 - `src/notifications.ts`: nudges with answer buttons
+- `src/places.ts`: noticing a place such as the gym; where it is stays on the phone
 - `src/api.ts`: the server connection
 - `src/theme.ts`: Marigold colors and type, named as in the Figma file
 
@@ -22,6 +23,13 @@ In the Firebase console, once:
 1. Authentication > Sign-in method: switch on Email/Password and Google.
 2. Project settings > the Android app: add the SHA-1 fingerprint of the key the app is signed with (`keytool -list -v -keystore ...`).
 3. Download `google-services.json` again, put it in this folder and build.
+
+## Places
+
+After "this is my gym" in the chat, the app offers a button to save the spot (`Spot`). Android (or iOS) then watches it with a
+geofence of 150 meters, also when the app is closed, and `src/places.ts` reports only "arrived" and "left". The server does the
+rest in `app/places.py`. It needs the location permission "Allow all the time". Google Play asks for a declaration and a short
+video about that before an app with background location can be published.
 
 ## Building for Android
 

@@ -21,7 +21,7 @@ const config: ExpoConfig = {
   name: 'Mr. Slizzle',
   slug: 'mr-slizzle',
   scheme: 'mrslizzle',
-  version: '0.2.1',
+  version: '0.3.0',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
@@ -29,7 +29,7 @@ const config: ExpoConfig = {
   ios: { bundleIdentifier: 'app.mrslizzle', supportsTablet: false },
   android: {
     package: 'app.mrslizzle',
-    versionCode: 5,
+    versionCode: 6,
     softwareKeyboardLayoutMode: 'resize',
     allowBackup: false,
     // Libraries ask for these, but the app doesn't use them.
@@ -46,6 +46,15 @@ const config: ExpoConfig = {
   plugins: [
     'expo-font',
     'expo-secure-store',
+    [
+      'expo-location',
+      {
+        isAndroidBackgroundLocationEnabled: true,
+        isAndroidForegroundServiceEnabled: false, // watching a few places needs no constant tracking
+        locationWhenInUsePermission: 'Mr. Slizzle uses your location to remember a place you choose, such as your gym.',
+        locationAlwaysAndWhenInUsePermission: 'Mr. Slizzle notices when you arrive at a place you chose, such as your gym. Your location stays on this phone.',
+      },
+    ],
     ['expo-notifications', { icon: './assets/mono-icon.png', color: '#CC7E00', defaultChannel: 'nudges' }],
     [
       'expo-speech-recognition',

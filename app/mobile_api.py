@@ -13,16 +13,17 @@ import hashlib
 import json
 import logging
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 
 from app import db as dbmod
-from app import accounts, gcal, limits, scheduler, tenant
+from app import accounts, gcal, limits, places, scheduler, tasks, tenant
 from app.coach import engine
-from app.models import AppDevice, Commitment, Goal, Habit, HabitLapse, RecentMessage, Reminder, Step
+from app.models import AppDevice, Commitment, Goal, Habit, HabitLapse, Place, RecentMessage, Reminder, Step, Task
 from app.timeutil import fmt_local, local_dt, local_now, parse_hhmm, to_utc, utcnow
 
 log = logging.getLogger(__name__)
@@ -287,6 +288,174 @@ def habit_detail(habit: Habit, lapses: list[HabitLapse]) -> str:
     return habit.cue or f"{habit.times_per_week} times a week"
 
 
+async def _events(db, tz: str) -> list[dict]:
+    today = local_now(tz).date()
+    items = []
+    try:
+        for event in await gcal.list_events(db, tasks.day_start(today, tz), tasks.day_start(today + timedelta(days=1), tz)):
+            begins, ends = gcal.event_bounds_utc(event)
+            when = f"{fmt_local(begins, tz, with_date=False)} to {fmt_local(ends, tz, with_date=False)}" if begins and ends else "All day"
+            items.append({"title": event.get("summary", "(no title)"), "detail": when})
+    except gcal.NotConnected:
+        pass
+    except Exception:
+        log.exception("calendar read for the app failed")
+    return items
+
+
+async def _task_list(db) -> list[dict]:
+    """What is on today's list: open tasks first, then what was checked off today."""
+    settings = await dbmod.get_settings(db)
+    todo, done, _ = await tasks.lists(db, settings.timezone)
+    return [{"id": t.id, "title": t.title, "detail": t.first_step, "done": False} for t in todo] + [
+        {"id": t.id, "title": t.title, "detail": t.note, "done": True} for t in done]
+
+
+@router.get("/today")
+async def today(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+        return {"tasks": await _task_list(db), "events": await _events(db, settings.timezone), "paused": settings.paused}
+
+
+class TaskIn(BaseModel):
+    title: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/tasks")
+async def add_task(body: TaskIn, device_id: int = Depends(current_device)):
+    title = tasks.clean(body.title)
+    if not title:
+        raise HTTPException(422, "There's nothing to add yet.")
+    async with dbmod.session() as db:
+        await tasks.add(db, title[0].upper() + title[1:])
+        await db.commit()
+        return {"tasks": await _task_list(db)}
+
+
+class TaskChange(BaseModel):
+    action: Literal["done", "undo", "first", "tomorrow", "remove", "rename", "smaller"]
+    title: str = Field(default="", max_length=1000)
+
+
+@router.post("/tasks/{task_id}")
+async def change_task(task_id: int, body: TaskChange, device_id: int = Depends(current_device)):
+    smaller = await _smaller_step(task_id) if body.action == "smaller" else ""
+    async with dbmod.session() as db:
+        task = await db.get(Task, task_id)
+        if task is None:
+            raise HTTPException(404, "That one isn't on the list any more.")
+        settings = await dbmod.get_settings(db)
+        if body.action == "done":
+            await tasks.complete(db, task)
+        elif body.action == "undo":
+            await tasks.reopen(db, task)
+        elif body.action == "first":
+            await tasks.start_with(db, task)
+        elif body.action == "tomorrow":
+            await tasks.tomorrow(db, task, settings.timezone)
+        elif body.action == "remove":
+            await tasks.remove(db, task)
+        elif body.action == "smaller":
+            task.first_step = smaller
+        elif title := tasks.clean(body.title):
+            task.title = title
+        await db.commit()
+        return {"tasks": await _task_list(db)}
+
+
+async def _smaller_step(task_id: int) -> str:
+    """Ask the coach for a (smaller) first step. No database connection is held while he thinks."""
+    async with dbmod.session() as db:
+        task = await db.get(Task, task_id)
+        if task is None:
+            raise HTTPException(404, "That one isn't on the list any more.")
+        title, step = task.title, task.first_step
+    refusal = await limits.count_message()
+    if refusal:
+        raise HTTPException(429, refusal)
+    try:
+        answer = await engine.simple_completion(
+            prompt=f"Task: {title}\n" + (f"The current first step is still too big: {step}" if step else "It has no first step yet."),
+            system_text=(
+                "You help someone with ADHD begin a task. Reply with only the first physical action, under 8 words, plain text, in the language of the task. "
+                "It takes less than two minutes, is almost silly to refuse, and needs no decisions. If a current step is given, make yours clearly smaller. "
+                "Examples: 'Open the number, nothing else'. 'One sock counts'. 'Put the letter on the table'."
+            ),
+            max_tokens=2000,
+        )
+    except Exception:
+        log.exception("could not make a task smaller")
+        answer = ""
+    lines = [line.strip().strip("\"'") for line in answer.splitlines() if line.strip()]
+    if not lines:
+        raise HTTPException(502, "I couldn't think of one just now. Try again in a moment.")
+    return tasks.clean(lines[0])[:100]
+
+
+# ------------------------------------------------------------------ places
+
+
+async def _place_list(db) -> list[dict]:
+    rows = (await db.execute(select(Place).order_by(Place.id))).scalars()
+    return [{"id": p.id, "name": p.name, "kind": p.kind, "asked": p.asked_at.isoformat(), "ready": p.ready} for p in rows]
+
+
+@router.get("/places")
+async def list_places(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        if not await dbmod.kv_get(db, places.SUPPORTED):
+            await dbmod.kv_set(db, places.SUPPORTED, "yes")
+            await db.commit()
+        return {"places": await _place_list(db)}
+
+
+async def _own_place(db, place_id: int) -> Place:
+    place = await db.get(Place, place_id)
+    if place is None:
+        raise HTTPException(404, "I don't know that place any more.")
+    return place
+
+
+@router.put("/places/{place_id}")
+async def place_ready(place_id: int, device_id: int = Depends(current_device)):
+    """The phone has saved where this is. It doesn't tell us."""
+    async with dbmod.session() as db:
+        (await _own_place(db, place_id)).ready = True
+        await db.commit()
+        return {"places": await _place_list(db)}
+
+
+@router.delete("/places/{place_id}")
+async def forget_place(place_id: int, device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        await places.forget(db, await _own_place(db, place_id))
+        await db.commit()
+        return {"places": await _place_list(db)}
+
+
+class PlaceEvent(BaseModel):
+    event: Literal["arrived", "left"]
+    at: datetime  # when it happened; the phone may only get through later
+
+
+@router.post("/places/{place_id}/event")
+async def place_event(place_id: int, body: PlaceEvent, device_id: int = Depends(current_device)):
+    at = body.at.astimezone(timezone.utc).replace(tzinfo=None) if body.at.tzinfo else body.at
+    at = min(at, utcnow())
+    if utcnow() - at > timedelta(days=2):
+        return {"ok": True}
+    async with dbmod.session() as db:
+        place = await _own_place(db, place_id)
+        settings = await dbmod.get_settings(db)
+        await (places.arrived if body.event == "arrived" else places.left)(db, settings, place, at)
+        await db.commit()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ goals and habits
+
+
 @router.get("/tracking")
 async def tracking(device_id: int = Depends(current_device)):
     async with dbmod.session() as db:
@@ -295,16 +464,8 @@ async def tracking(device_id: int = Depends(current_device)):
         today = local_now(tz).date()
         start = to_utc(local_dt(today, parse_hhmm("00:00"), tz), tz)
         end = to_utc(local_dt(today + timedelta(days=1), parse_hhmm("00:00"), tz), tz)
-        items = []
-        try:
-            for event in await gcal.list_events(db, start, end):
-                begins, ends = gcal.event_bounds_utc(event)
-                when = f"{fmt_local(begins, tz, with_date=False)} to {fmt_local(ends, tz, with_date=False)}" if begins and ends else "All day"
-                items.append({"kind": "event", "title": event.get("summary", "(no title)"), "detail": when})
-        except gcal.NotConnected:
-            pass
-        except Exception:
-            log.exception("calendar read for the app failed")
+        # "today" is only for app versions before 0.3, which have no task list.
+        items = [{"kind": "event", **event} for event in await _events(db, tz)]
         open_today = (await db.execute(
             select(Commitment).where(Commitment.outcome.is_(None), Commitment.due_at < end).order_by(Commitment.due_at.desc()).limit(8)
         )).scalars()

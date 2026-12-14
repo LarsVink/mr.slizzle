@@ -8,14 +8,30 @@ export const PRIVACY = `${SERVER}/privacy`;
 export type Message = { id: number; role: 'user' | 'assistant'; text: string; proactive: boolean; at: string; replies?: string[] };
 export type Item = { title: string; detail: string };
 export type Tracking = {
-  today: (Item & { kind: 'event' | 'task' | 'reminder' })[];
   goals: Item[];
   habits: (Item & { state: string })[];
   paused: boolean;
 };
 
+/** `detail` is the first step, or for a checked task how he knew. Open tasks come first. */
+export type Task = { id: number; title: string; detail: string; done: boolean };
+export type TaskAction = 'done' | 'undo' | 'first' | 'tomorrow' | 'remove' | 'rename' | 'smaller';
+export type Today = { tasks: Task[]; events: Item[]; paused: boolean };
+/** `ready` once a phone has saved where it is. */
+export type Place = { id: number; name: string; kind: 'visit' | 'shop'; ready: boolean };
+
 /** Thrown when this phone is no longer connected, so the app can show the connect screen again. */
 export class NotConnected extends Error {}
+
+/** The server answered, but with a problem. */
+export class ServerError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 
 let key: string | null = null;
 
@@ -47,7 +63,7 @@ async function request<T>(method: string, path: string, body?: object, timeout =
     throw new NotConnected();
   }
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : 'Something went wrong. Try again.');
+  if (!response.ok) throw new ServerError(typeof data?.detail === 'string' ? data.detail : 'Something went wrong. Try again.', response.status);
   return data as T;
 }
 
@@ -90,6 +106,14 @@ export async function deleteAccount(): Promise<void> {
 
 export const getMessages = async () => (await request<{ messages: Message[] }>('GET', '/messages')).messages;
 export const getTracking = () => request<Tracking>('GET', '/tracking');
+export const getToday = () => request<Today>('GET', '/today');
+export const addTask = (title: string) => request<{ tasks: Task[] }>('POST', '/tasks', { title });
+export const changeTask = (id: number, action: TaskAction, title = '') =>
+  request<{ tasks: Task[] }>('POST', `/tasks/${id}`, { action, title }, action === 'smaller' ? 60_000 : 20_000);
+export const getPlaces = async () => (await request<{ places: Place[] }>('GET', '/places')).places;
+export const markPlaceReady = (id: number) => request('PUT', `/places/${id}`);
+export const removePlace = (id: number) => request('DELETE', `/places/${id}`);
+export const sendPlaceEvent = (id: number, event: 'arrived' | 'left', at: string) => request('POST', `/places/${id}/event`, { event, at });
 export const savePushToken = (push_token: string) => request('PUT', '/push-token', { push_token });
 
 /** Sending the same clientId again never gets a second answer, so retrying is safe. */

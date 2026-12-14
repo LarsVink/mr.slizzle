@@ -1,11 +1,13 @@
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Animated, AppState, BackHandler, Easing, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { getMessages, newClientId, NotConnected, sendMessage, type Message } from '../api';
+import { Animated, AppState, BackHandler, Easing, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { getMessages, newClientId, NotConnected, sendMessage, type Message, type Place } from '../api';
+import { Composer } from '../Composer';
 import { Face, FACE_SIZE, useReducedMotion, type Mood } from '../Face';
 import { listenForAnswers } from '../notifications';
-import { color, font, type } from '../theme';
-import { Icon, IconButton } from '../ui';
+import { dropPlace, syncPlaces } from '../places';
+import { color, type } from '../theme';
+import { IconButton } from '../ui';
 import { say, stopTalking, useListening } from '../voice';
 
 const FACE_HEIGHT = FACE_SIZE + 16;
@@ -20,8 +22,24 @@ const arrived = (p: Pending, messages: Message[]) =>
   messages.some((m) => m.role === 'user' && m.text === p.text && Date.parse(m.at) > p.sentAt - 60_000);
 
 /** Home and chat are one screen: press him and he moves to the top of the conversation. */
-export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: number; onOpened: () => void; onList: () => void; onDisconnected: () => void }) {
-  const [chatting, setChatting] = useState(opened > 0);
+export function Talk({
+  opened,
+  chat,
+  onOpened,
+  onList,
+  onPlace,
+  onDisconnected,
+}: {
+  opened: number;
+  /** Start in the chat instead of at home. */
+  chat: boolean;
+  onOpened: () => void;
+  onList: () => void;
+  onPlace: (place: Place) => void;
+  onDisconnected: () => void;
+}) {
+  const [chatting, setChatting] = useState(chat || opened > 0);
+  const [spot, setSpot] = useState<Place | null>(null); // a place he knows by name, but not yet where it is
   const [messages, setMessages] = useState<Message[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [talking, setTalking] = useState(false);
@@ -31,7 +49,6 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
   const [height, setHeight] = useState(0);
   const [keyboard, setKeyboard] = useState(false);
   const thread = useRef<ComponentRef<typeof ScrollView>>(null);
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
   const talkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reduced = useReducedMotion();
   const waiting = useRef<Pending | null>(null);
@@ -54,6 +71,13 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
       if (error instanceof NotConnected) onDisconnected();
     }
   }, [onDisconnected]);
+
+  const checkPlaces = useCallback(() => {
+    syncPlaces()
+      .then(([next]) => setSpot(next ?? null))
+      .catch(() => {});
+  }, []);
+  useEffect(checkPlaces, [checkPlaces]);
 
   // New messages can come from a nudge or from Telegram, so look again now and then while open.
   useEffect(() => {
@@ -102,13 +126,14 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
         if (spoken) void say(reply).finally(() => setTalking(false));
         else talkTimer.current = setTimeout(() => setTalking(false), Math.min(3500, 900 + reply.length * 12));
         void refresh();
+        checkPlaces();
       } catch (error) {
         if (error instanceof NotConnected) return onDisconnected();
         setPending({ id, text, spoken, failed: true, sentAt });
         setProblem((error as Error).message);
       }
     },
-    [onDisconnected, refresh],
+    [checkPlaces, onDisconnected, refresh],
   );
 
   const voice = useListening(
@@ -186,7 +211,7 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
           <Text style={[type.headline, { flex: 1 }]} accessibilityRole="header">
             Go on. I have nowhere to be.
           </Text>
-          <IconButton icon="list" label="What we're on" onPress={onList} />
+          <IconButton icon="list" label="Today" onPress={onList} />
         </View>
       )}
 
@@ -215,6 +240,23 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
                   <Text style={[type.label, { fontSize: 16 }]}>{reply}</Text>
                 </Pressable>
               ))}
+            </View>
+          )}
+          {spot && !thinking && !voice.listening && (
+            <View style={s.replies}>
+              <Pressable onPress={() => onPlace(spot)} accessibilityRole="button" style={({ pressed: down }) => [s.reply, s.spot, down && { opacity: 0.65 }]}>
+                <Text style={[type.label, { fontSize: 16, color: color.paper }]}>I'm at {spot.name} now</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setSpot(null);
+                  void dropPlace(spot.id).catch(() => {});
+                }}
+                accessibilityRole="button"
+                style={({ pressed: down }) => [s.reply, down && { opacity: 0.65 }]}
+              >
+                <Text style={[type.label, { fontSize: 16 }]}>Never mind</Text>
+              </Pressable>
             </View>
           )}
           {!!problem && (
@@ -246,49 +288,16 @@ export function Talk({ opened, onOpened, onList, onDisconnected }: { opened: num
       )}
 
       <View style={s.footer}>
-        {voice.listening ? (
-          <View style={[s.composer, { backgroundColor: color.button }]}>
-            <Wave volume={voice.volume} />
-            <Text style={[type.label, { flex: 1 }]}>Listening</Text>
-            <IconButton
-              icon="keyboard"
-              label="Type instead"
-              background="transparent"
-              size={52}
-              onPress={() => {
-                setDraft(voice.heard);
-                voice.cancel();
-                setTimeout(() => input.current?.focus(), 80);
-              }}
-            />
-            <IconButton icon="check" label="Done talking" size={52} onPress={voice.finish} />
-          </View>
-        ) : (
-          <View style={s.composer}>
-            <TextInput
-              ref={input}
-              value={draft}
-              onChangeText={setDraft}
-              onFocus={() => setChatting(true)}
-              placeholder={chatting ? 'Message' : 'Or type it'}
-              placeholderTextColor={color.inkSoft}
-              accessibilityLabel="Message"
-              multiline
-              maxLength={4000}
-              rows={Platform.OS === 'web' ? 1 : undefined}
-              style={s.input}
-            />
-            {draft.trim() ? (
-              <IconButton icon="send" label="Send" background={color.button} size={52} onPress={submit} />
-            ) : chatting ? (
-              <IconButton icon="mic" label="Talk" background={color.button} size={52} onPress={pressFace} />
-            ) : (
-              <View style={s.hint}>
-                <Icon name="keyboard" />
-              </View>
-            )}
-          </View>
-        )}
+        <Composer
+          draft={draft}
+          setDraft={setDraft}
+          placeholder={chatting ? 'Message' : 'Or type it'}
+          label="Message"
+          onSubmit={submit}
+          voice={voice}
+          onMic={chatting ? pressFace : undefined}
+          onFocus={() => setChatting(true)}
+        />
       </View>
     </View>
   );
@@ -302,15 +311,6 @@ const Bubble = ({ mine, text }: { mine: boolean; text: string }) => (
   </View>
 );
 
-const bars = [0.35, 0.6, 1, 0.7, 0.45, 0.9, 0.55, 0.8, 0.4];
-const Wave = ({ volume }: { volume: number }) => (
-  <View style={s.wave} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    {bars.map((b, i) => (
-      <View key={i} style={{ width: 3, height: 5 + 22 * b * volume, borderRadius: 2, backgroundColor: color.onButton }} />
-    ))}
-  </View>
-);
-
 const s = StyleSheet.create({
   greeting: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingLeft: 28, paddingRight: 20, paddingTop: 22 },
   thread: { flexGrow: 1, justifyContent: 'flex-end', gap: 16, paddingHorizontal: 24, paddingTop: 12, paddingBottom: 18 },
@@ -318,11 +318,8 @@ const s = StyleSheet.create({
   retry: { alignSelf: 'flex-end', backgroundColor: color.ink, borderRadius: 24, paddingHorizontal: 20, minHeight: 48, justifyContent: 'center' },
   replies: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   reply: { backgroundColor: color.paper, borderRadius: 24, paddingHorizontal: 20, minHeight: 48, justifyContent: 'center' },
+  spot: { backgroundColor: color.ink },
   face: { position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center' },
   corner: { position: 'absolute', top: 10, left: 20 },
   footer: { paddingHorizontal: 20, paddingBottom: 14 },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', backgroundColor: color.paper, borderRadius: 32, padding: 6, paddingLeft: 22, minHeight: 64, gap: 6 },
-  input: { flex: 1, minHeight: 52, maxHeight: 140, paddingVertical: 12, paddingHorizontal: 0, fontFamily: font.medium, fontSize: 17, color: color.ink, textAlignVertical: 'center', ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}) },
-  hint: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
-  wave: { flexDirection: 'row', alignItems: 'center', gap: 3, height: 52, marginRight: 8 },
 });

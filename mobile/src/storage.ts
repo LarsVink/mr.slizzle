@@ -13,5 +13,6 @@ export async function write(key: string, value: string | null): Promise<void> {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
   } else if (value === null) await SecureStore.deleteItemAsync(key);
-  else await SecureStore.setItemAsync(key, value);
+  // On an iPhone this keeps it readable while the phone is locked, for what happens in the background.
+  else await SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK });
 }

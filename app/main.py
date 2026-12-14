@@ -76,7 +76,7 @@ He is not a therapist or a doctor, and not for emergencies.</p>
 # Keep this in step with what the app really does: app/models.py, app/accounts.py, app/scheduler.py.
 _PRIVACY = """
 <h1>Privacy policy</h1>
-<p>Last updated: 13 December 2026</p>
+<p>Last updated: 14 December 2026</p>
 <p>Mr. Slizzle is an AI coach. This page explains what is stored about you, who sees it and how to delete it.
 He is meant for people of 16 and older.</p>
 
@@ -86,7 +86,10 @@ He is meant for people of 16 and older.</p>
 <li><b>Your chat:</b> recent messages, deleted after about two days.</li>
 <li><b>What the coach remembers:</b> short daily and weekly summaries and notes about you and what helps you.
 This can include things you tell him about your health, such as your ADHD.</li>
-<li><b>What you work on:</b> goals, steps, habits, reminders and how they went.</li>
+<li><b>What you work on:</b> your task list, goals, steps, habits, reminders and how they went.</li>
+<li><b>Places, only if you ask for it:</b> the name you give a place, such as "Gym", and when you last arrived there.
+Where it is stays on your phone: your phone compares its own location and only tells us that you arrived or left.
+We never receive your location. You can turn this off in the app's settings or in your phone's.</li>
 <li><b>Settings:</b> such as time zone, quiet hours, the town for your weather and any crisis contacts you give.</li>
 <li><b>Your phone:</b> an address for notifications, and when the app was last used.</li>
 </ul>
