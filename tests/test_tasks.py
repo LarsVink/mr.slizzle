@@ -57,6 +57,15 @@ async def test_checked_tasks_sink_and_undo_puts_them_back(phone):
     await phone("POST", "/tasks/999", {"action": "done"}, status=404)
 
 
+async def test_the_widget_gets_the_same_tasks_without_asking_google(phone, monkeypatch):
+    async def google(*args):
+        raise AssertionError("the widget has no use for appointments")
+    await phone("POST", "/tasks", {"title": "Fold one shirt"})
+    everything = (await phone("GET", "/today"))["tasks"]
+    monkeypatch.setattr("app.mobile_api.gcal.list_events", google)
+    assert everything and await phone("GET", "/tasks") == {"tasks": everything}
+
+
 async def test_open_tasks_carry_over_and_checked_ones_do_not(phone):
     data = await phone("POST", "/tasks", {"title": "Open one"})
     data = await phone("POST", "/tasks", {"title": "Done one"})

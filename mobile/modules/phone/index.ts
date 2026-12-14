@@ -7,6 +7,7 @@ export type PhoneApp = { id: string; name: string; endless: boolean };
 declare class Phone extends NativeModule<{ onArrival: () => void }> {
   takeShared(): Promise<SharedItem | null>;
   takeCalendar(): Promise<string | null>;
+  takeWidget(): Promise<string | null>;
   usageAllowed(): Promise<boolean>;
   openUsageSettings(): Promise<void>;
   usedApps(): Promise<PhoneApp[]>;

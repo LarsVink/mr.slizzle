@@ -18,16 +18,24 @@ internal object Arrivals {
 
   private val shared = AtomicReference<Map<String, Any?>?>(null)
   private val calendar = AtomicReference<String?>(null)
+  private val widget = AtomicReference<String?>(null)
 
   /** Tells the app when it is already open. Otherwise it looks for itself when it starts. */
   @Volatile var onArrival: (() -> Unit)? = null
 
   fun takeShared(): Map<String, Any?>? = shared.getAndSet(null)
   fun takeCalendar(): String? = calendar.getAndSet(null)
+  fun takeWidget(): String? = widget.getAndSet(null)
 
   /** The address Google sent the browser back to. */
   fun calendar(address: String?) {
     calendar.set(address)
+    onArrival?.invoke()
+  }
+
+  /** What was tapped on the widget. */
+  fun widget(where: String?) {
+    widget.set(where)
     onArrival?.invoke()
   }
 

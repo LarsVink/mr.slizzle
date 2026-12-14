@@ -6,6 +6,7 @@ import { dropPlace, placeStatus } from '../places';
 import { getScreenTime, hasScreenTime } from '../screentime';
 import { type } from '../theme';
 import { BigButton, Page, Row } from '../ui';
+import { addWidget, hasWidget, widgetAdded } from '../widget';
 
 const calendarValue: Record<Data['calendar'], string> = { none: '', off: 'Connect', on: 'On', again: 'Connect again' };
 
@@ -21,6 +22,7 @@ export function Connections(p: {
   const [data, setData] = useState<Data | null>(null);
   const [places, setPlaces] = useState<Awaited<ReturnType<typeof placeStatus>> | null>(null);
   const [screenTime, setScreenTime] = useState('');
+  const [widget, setWidget] = useState<boolean | null>(null);
   const [sure, setSure] = useState<'calendar' | 'places' | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
@@ -50,6 +52,7 @@ export function Connections(p: {
   const load = useCallback(() => void run(getConnections), [run]);
   const look = useCallback(() => {
     void placeStatus().then(setPlaces).catch(() => {});
+    void widgetAdded().then(setWidget).catch(() => {});
     void getScreenTime()
       .then(({ mine, allowed }) => setScreenTime(!mine.on ? 'Off' : allowed ? 'On' : 'Not allowed'))
       .catch(() => {});
@@ -78,6 +81,10 @@ export function Connections(p: {
     run(async () => {
       for (const one of places?.places ?? []) await dropPlace(one.id);
     }).then(look);
+  const putWidget = () =>
+    void addWidget()
+      .catch(() => false)
+      .then((asked) => asked || setProblem("Your phone doesn't let me do that. Hold a finger on your home screen, choose Widgets and find me there."));
   const pressPlaces = () => {
     if (!places?.allowed) void Linking.openSettings();
     else if (sure === 'places') void forgetPlaces();
@@ -105,6 +112,9 @@ export function Connections(p: {
           value={sure === 'calendar' ? '' : calendarValue[data.calendar]}
           onPress={calendar}
         />
+      )}
+      {hasWidget && widget !== null && (
+        <Row title="Widget" detail="The first thing to do, on your home screen. Check it off there, or tap my face to talk." value={widget ? 'On' : 'Add'} onPress={widget ? undefined : putWidget} />
       )}
       {hasScreenTime && <Row title="Screen time" detail="A nudge when you've been scrolling for a while." value={screenTime} onPress={p.onScreenTime} />}
       {Platform.OS !== 'web' && places && (

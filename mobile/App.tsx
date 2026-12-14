@@ -1,7 +1,7 @@
 import { FamiljenGrotesk_500Medium, FamiljenGrotesk_600SemiBold, FamiljenGrotesk_700Bold, useFonts } from '@expo-google-fonts/familjen-grotesk';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, KeyboardAvoidingView, View } from 'react-native';
+import { AppState, BackHandler, KeyboardAvoidingView, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { isConnected, type Place } from './src/api';
 import { onCalendarReturn } from './src/calendar';
@@ -17,6 +17,7 @@ import { Today } from './src/screens/Today';
 import { clearScreenTime, syncScreenTime } from './src/screentime';
 import { onShare, type Share } from './src/shared';
 import { color } from './src/theme';
+import { clearWidget, onWidgetTap, refreshWidget } from './src/widget';
 
 type Screen = 'loading' | 'connect' | 'talk' | 'today' | 'tracking' | 'settings' | 'connections' | 'screentime' | 'login' | 'spot';
 const behind: Partial<Record<Screen, Screen>> = { today: 'talk', tracking: 'today', settings: 'tracking', connections: 'settings', screentime: 'connections', spot: 'talk' };
@@ -52,32 +53,54 @@ export default function App() {
 
   // Back from Google's page. Android may have closed the app while that was open.
   const [calendar, setCalendar] = useState<string | null>(null);
-  const toConnections = useRef(false);
+  const startAt = useRef<Screen>('talk'); // what was asked for while the app was still starting
   useEffect(
     () =>
       onCalendarReturn((address) => {
-        toConnections.current = true;
+        startAt.current = 'connections';
         setCalendar(address);
         setScreen((now) => (now === 'loading' || now === 'connect' ? now : 'connections'));
       }),
     [],
   );
   const calendarSeen = useCallback(() => {
-    toConnections.current = false;
+    startAt.current = 'talk';
     setCalendar(null);
+  }, []);
+
+  // A tap on the widget. His face there means: listen.
+  const [listen, setListen] = useState(false);
+  useEffect(
+    () =>
+      onWidgetTap((where) => {
+        startAt.current = where;
+        setListen(where === 'talk');
+        setScreen((now) => (now === 'loading' || now === 'connect' ? now : where));
+      }),
+    [],
+  );
+  const listening = useCallback(() => setListen(false), []);
+  useEffect(() => {
+    const state = AppState.addEventListener('change', (next) => next === 'background' && void refreshWidget().catch(() => {}));
+    return () => state.remove();
   }, []);
 
   const seen = useCallback(() => setOpened(0), []);
   const enter = useCallback(() => {
-    setScreen(toConnections.current ? 'connections' : 'talk');
+    setScreen(startAt.current);
+    startAt.current = 'talk';
     void setUpNotifications().catch(() => {});
     void syncScreenTime().catch(() => {});
+    void refreshWidget().catch(() => {});
   }, []);
   const leave = useCallback(() => {
+    startAt.current = 'talk';
+    setListen(false);
     setSpot(null);
     setScreen('connect');
     void clearPlaces().catch(() => {});
     void clearScreenTime().catch(() => {});
+    void clearWidget().catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -109,6 +132,8 @@ export default function App() {
                   opened={opened}
                   chat={spot !== null}
                   shared={shared}
+                  listen={listen}
+                  onListening={listening}
                   onShared={sent}
                   onOpened={seen}
                   onList={() => {

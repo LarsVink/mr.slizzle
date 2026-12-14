@@ -29,6 +29,9 @@ class PhoneModule : Module() {
     /** The address with which Google's page came back, once. */
     AsyncFunction("takeCalendar") { Arrivals.takeCalendar() }
 
+    /** Where a tap on the widget leads, once. */
+    AsyncFunction("takeWidget") { Arrivals.takeWidget() }
+
     AsyncFunction("usageAllowed") { screenTime.allowed() }
 
     AsyncFunction("openUsageSettings") {

@@ -2,6 +2,7 @@ import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { AppState, Platform } from 'react-native';
 import { isConnected, savePushToken, sendMessage } from './api';
+import { refreshWidget } from './widget';
 
 /** Nudges from Mr. Slizzle, with buttons that answer him without opening the app. */
 
@@ -45,6 +46,7 @@ async function answer(response: Notifications.NotificationResponse) {
       trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null,
     });
   }
+  await refreshWidget().catch(() => {}); // "Done" may have checked something off
 }
 
 if (supported) {

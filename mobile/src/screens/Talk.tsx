@@ -27,6 +27,8 @@ export function Talk({
   opened,
   chat,
   shared,
+  listen,
+  onListening,
   onShared,
   onOpened,
   onList,
@@ -38,6 +40,9 @@ export function Talk({
   chat: boolean;
   /** Something from another app, to send to him right away. */
   shared: Share | null;
+  /** Start listening right away: his face on the widget was tapped. */
+  listen: boolean;
+  onListening: () => void;
   onShared: () => void;
   onOpened: () => void;
   onList: () => void;
@@ -177,6 +182,12 @@ export function Talk({
     setChatting(true);
     void voice.start();
   };
+
+  useEffect(() => {
+    if (!listen) return;
+    onListening();
+    if (!voice.listening) pressFace();
+  });
 
   const submit = () => {
     const text = draft.trim();

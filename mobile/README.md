@@ -10,7 +10,8 @@ same server as the Telegram bot, so memory, goals, reminders and chat are shared
 - `src/notifications.ts`: nudges with answer buttons
 - `src/places.ts`: noticing a place such as the gym; where it is stays on the phone
 - `src/calendar.ts`, `src/shared.ts`, `src/screentime.ts`: Google Calendar, the Share button of other apps, and the nudge while scrolling
-- `modules/phone`: the Android code behind those three
+- `src/widget.tsx`, `src/TaskWidget.tsx`: the Android widget, what it does and how it looks
+- `modules/phone`: the Android code behind those four
 - `src/api.ts`: the server connection
 - `src/theme.ts`: Marigold colors and type, named as in the Figma file
 
@@ -41,6 +42,14 @@ video about that before an app with background location can be published.
   chosen apps have been open long enough in a row, and reports only the minutes; `app/screentime.py` decides about a nudge. On a
   phone where the app wasn't installed from a store, that switch can be grey until "Allow restricted settings" is chosen.
   Google Play asks for a declaration about this permission too. An iPhone doesn't offer this to ordinary apps.
+
+## Widget
+
+`react-native-android-widget` wakes `src/widget.tsx` for every tap on a ring and every half hour (the shortest Android allows),
+also when the app is closed. It draws the last list it knows right away and then asks the server (`GET /api/tasks`). The app also
+redraws it after every change and when it goes to the background. Something checked off elsewhere, such as in Telegram, can
+therefore take up to half an hour to show. `assets/widget-preview.png` is what Android's widget menu shows: make a new one after changing
+the design. An iPhone widget would have to be built separately.
 
 ## Building for Android
 

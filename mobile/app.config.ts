@@ -21,7 +21,7 @@ const config: ExpoConfig = {
   name: 'Mr. Slizzle',
   slug: 'mr-slizzle',
   scheme: 'mrslizzle',
-  version: '0.4.0',
+  version: '0.5.0',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
@@ -29,7 +29,7 @@ const config: ExpoConfig = {
   ios: { bundleIdentifier: 'app.mrslizzle', supportsTablet: false },
   android: {
     package: 'app.mrslizzle',
-    versionCode: 7,
+    versionCode: 8,
     softwareKeyboardLayoutMode: 'resize',
     allowBackup: false,
     // Libraries ask for these, but the app doesn't use them.
@@ -55,6 +55,27 @@ const config: ExpoConfig = {
         isAndroidForegroundServiceEnabled: false, // watching a few places needs no constant tracking
         locationWhenInUsePermission: 'Mr. Slizzle uses your location to remember a place you choose, such as your gym.',
         locationAlwaysAndWhenInUsePermission: 'Mr. Slizzle notices when you arrive at a place you chose, such as your gym. Your location stays on this phone.',
+      },
+    ],
+    [
+      'react-native-android-widget',
+      {
+        fonts: ['500Medium', '600SemiBold', '700Bold'].map((name) => `./node_modules/@expo-google-fonts/familjen-grotesk/${name}/FamiljenGrotesk_${name}.ttf`),
+        widgets: [
+          {
+            name: 'Today', // also in src/widget.tsx
+            label: 'Mr. Slizzle',
+            description: 'The first thing to do. Check it off, or tap his face to talk.',
+            previewImage: './assets/widget-preview.png', // a picture of the widget itself
+            minWidth: '110dp',
+            minHeight: '56dp',
+            targetCellWidth: 4,
+            targetCellHeight: 2,
+            resizeMode: 'horizontal|vertical',
+            widgetCategory: 'home_screen|not_keyguard', // tasks are nobody else's business on a lock screen
+            updatePeriodMillis: 30 * 60_000, // the shortest Android allows
+          },
+        ],
       },
     ],
     ['expo-notifications', { icon: './assets/mono-icon.png', color: '#CC7E00', defaultChannel: 'nudges' }],

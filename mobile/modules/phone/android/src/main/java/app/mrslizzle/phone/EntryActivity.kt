@@ -10,7 +10,7 @@ import kotlin.concurrent.thread
  * It keeps that for the app and opens the app as if its icon was tapped. The app itself doesn't receive it, because
  * Android drops such things while an app is starting, and hands old ones out again when it reopens an app.
  */
-class EntryActivity : Activity() {
+open class EntryActivity : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     val arrived = intent
@@ -18,7 +18,7 @@ class EntryActivity : Activity() {
     thread {
       when (arrived.action) {
         Intent.ACTION_SEND -> Arrivals.share(applicationContext, arrived)
-        Intent.ACTION_VIEW -> Arrivals.calendar(arrived.dataString)
+        Intent.ACTION_VIEW -> if (this is WidgetActivity) Arrivals.widget(arrived.data?.host) else Arrivals.calendar(arrived.dataString)
       }
       runOnUiThread {
         packageManager.getLaunchIntentForPackage(packageName)?.let {

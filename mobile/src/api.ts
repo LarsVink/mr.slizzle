@@ -106,10 +106,22 @@ export async function deleteAccount(): Promise<void> {
 
 export const getMessages = async () => (await request<{ messages: Message[] }>('GET', '/messages')).messages;
 export const getTracking = () => request<Tracking>('GET', '/tracking');
-export const getToday = () => request<Today>('GET', '/today');
-export const addTask = (title: string) => request<{ tasks: Task[] }>('POST', '/tasks', { title });
-export const changeTask = (id: number, action: TaskAction, title = '') =>
-  request<{ tasks: Task[] }>('POST', `/tasks/${id}`, { action, title }, action === 'smaller' ? 60_000 : 20_000);
+
+let onTasks: ((tasks: Task[]) => void) | null = null;
+/** Calls `seen` with every list the screens get, so the widget shows the same. */
+export const watchTasks = (seen: (tasks: Task[]) => void) => {
+  onTasks = seen;
+};
+const tell = <T extends { tasks: Task[] }>(data: T): T => {
+  onTasks?.(data.tasks);
+  return data;
+};
+export const getToday = async () => tell(await request<Today>('GET', '/today'));
+/** Only the tasks, for the widget. */
+export const getTasks = () => request<{ tasks: Task[] }>('GET', '/tasks');
+export const addTask = async (title: string) => tell(await request<{ tasks: Task[] }>('POST', '/tasks', { title }));
+export const changeTask = async (id: number, action: TaskAction, title = '') =>
+  tell(await request<{ tasks: Task[] }>('POST', `/tasks/${id}`, { action, title }, action === 'smaller' ? 60_000 : 20_000));
 export const getPlaces = async () => (await request<{ places: Place[] }>('GET', '/places')).places;
 export const markPlaceReady = (id: number) => request('PUT', `/places/${id}`);
 export const removePlace = (id: number) => request('DELETE', `/places/${id}`);

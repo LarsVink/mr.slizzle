@@ -31,5 +31,19 @@
         <data android:scheme="mrslizzle-calendar" />
       </intent-filter>
     </activity>
+    <!-- Taps on the widget: go() in src/TaskWidget.tsx. Not exported, so other apps and websites can't make him listen. -->
+    <activity
+      android:name=".WidgetActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:scheme="mrslizzle-widget" />
+      </intent-filter>
+    </activity>
   </application>
 </manifest>

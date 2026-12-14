@@ -428,6 +428,13 @@ async def today(device_id: int = Depends(current_device)):
         return {"tasks": await _task_list(db), "events": await _events(db, settings.timezone), "paused": settings.paused}
 
 
+@router.get("/tasks")
+async def task_list(device_id: int = Depends(current_device)):
+    """For the widget, which asks often: without the appointments, so without asking Google."""
+    async with dbmod.session() as db:
+        return {"tasks": await _task_list(db)}
+
+
 class TaskIn(BaseModel):
     title: str = Field(min_length=1, max_length=1000)
 
