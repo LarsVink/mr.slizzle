@@ -13,6 +13,8 @@ from app.models import AppDevice
 
 log = logging.getLogger(__name__)
 
+TELEGRAM = "telegram_nudges"  # "backup": only when no phone got the notification. Otherwise always.
+
 
 def wants_voice(voice_mode: str, user_spoke: bool) -> bool:
     if not config.voice_enabled:
@@ -36,10 +38,13 @@ async def deliver_proactive(text: str, kind: str, options: list[str] | None = No
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
         chat_id, voice_mode = settings.chat_id, settings.voice_mode
+        backup = await dbmod.kv_get(db, TELEGRAM) == "backup"
         has_phone = (await db.execute(select(AppDevice.id).limit(1))).first() is not None
     on_phone = await push.send(text, kind, options)
     if chat_id is None:
         return has_phone  # it's in the chat, also when the notification itself didn't get through
+    if backup and on_phone:
+        return True
     try:
         await send_reply(chat_id, text, voice_mode=voice_mode, user_spoke=False)
         return True

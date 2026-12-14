@@ -11,14 +11,13 @@ from sqlalchemy.exc import IntegrityError
 
 from app import db as dbmod
 from app import gcal, limits, mobile_api, scheduler, telegram_api, tenant, voice
-from app.coach import engine
+from app.coach import context, engine
 from app.config import config
 from app.delivery import send_reply
 from app.models import (
     Place,
     Task,
     Account,
-    CalendarAuth,
     Checkin,
     Commitment,
     Goal,
@@ -193,7 +192,7 @@ async def handle_command(chat_id: int, text: str) -> bool:
     if command == "/calendar":
         try:
             async with dbmod.session() as db:
-                url = await gcal.start_auth(db)
+                url = await gcal.start_auth(db, gcal.LINK)
                 await db.commit()
         except gcal.NotConfigured as exc:
             await telegram_api.send_message(chat_id, str(exc))
@@ -280,12 +279,9 @@ async def forget(args: list[str]) -> str:
     target = " ".join(args).lower()
     if target == "calendar":
         async with dbmod.session() as db:
-            auth = await db.get(CalendarAuth, tenant.current())
-            if auth:
-                auth.encrypted_credentials = None
-                auth.connected_at = None
-            await db.commit()
-        return "Google Calendar disconnected and its access deleted. You can also remove access at myaccount.google.com/permissions."
+            await gcal.disconnect(db)
+        context.clear_calendar_cache()
+        return "Google Calendar disconnected and its access deleted. If you want to check: myaccount.google.com/permissions."
     if target == "everything yes":
         async with dbmod.session() as db:
             for model in USER_DATA_TABLES:

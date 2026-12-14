@@ -9,6 +9,7 @@ that key is stored here.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -21,8 +22,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 
 from app import db as dbmod
-from app import accounts, gcal, limits, places, scheduler, tasks, tenant
-from app.coach import engine
+from app import accounts, delivery, gcal, limits, places, scheduler, screentime, tasks, tenant
+from app.coach import context, engine
 from app.models import AppDevice, Commitment, Goal, Habit, HabitLapse, Place, RecentMessage, Reminder, Step, Task
 from app.timeutil import fmt_local, local_dt, local_now, parse_hhmm, to_utc, utcnow
 
@@ -202,6 +203,100 @@ async def delete_account(device_id: int = Depends(current_device)):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ connections
+
+
+async def _connections(db) -> dict:
+    telegram = None
+    if (await dbmod.get_settings(db)).chat_id is not None:
+        telegram = "backup" if await dbmod.kv_get(db, delivery.TELEGRAM) == "backup" else "always"
+    return {"calendar": await gcal.status(db), "telegram": telegram}
+
+
+@router.get("/connections")
+async def connections(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        found = await _connections(db)
+        await db.commit()  # a renewed calendar token
+        return found
+
+
+@router.post("/calendar/connect")
+async def connect_calendar(device_id: int = Depends(current_device)):
+    """Where to send them. Google sends them back to the app, which calls /calendar/finish."""
+    async with dbmod.session() as db:
+        try:
+            url = await gcal.start_auth(db, gcal.APP)
+        except gcal.NotConfigured:
+            raise HTTPException(409, "Google Calendar isn't set up on my server yet.") from None
+        await db.commit()
+        return {"url": url}
+
+
+class CalendarIn(BaseModel):
+    state: str = Field(max_length=200)
+    code: str = Field(max_length=2000)
+
+
+@router.post("/calendar/finish")
+async def finish_calendar(body: CalendarIn, device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        try:
+            await gcal.finish_auth(db, body.state, body.code)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except Exception as exc:
+            log.warning("connecting a calendar failed: %s", type(exc).__name__)
+            raise HTTPException(502, "Google didn't let me in. Try again.") from None
+        context.clear_calendar_cache()
+        return await _connections(db)
+
+
+@router.delete("/calendar")
+async def disconnect_calendar(device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        await gcal.disconnect(db)
+        context.clear_calendar_cache()
+        return await _connections(db)
+
+
+class TelegramIn(BaseModel):
+    nudges: Literal["always", "backup"]
+
+
+@router.put("/telegram")
+async def telegram_nudges(body: TelegramIn, device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        await dbmod.kv_set(db, delivery.TELEGRAM, body.nudges)
+        await db.commit()
+        return await _connections(db)
+
+
+class ScreenTimeIn(BaseModel):
+    on: bool
+
+
+@router.put("/screen-time")
+async def screen_time(body: ScreenTimeIn, device_id: int = Depends(current_device)):
+    """The phone does the measuring. This is only so he knows whether it's on."""
+    async with dbmod.session() as db:
+        await dbmod.kv_set(db, screentime.STATE, "on" if body.on else "off")
+        await db.commit()
+    return {"ok": True}
+
+
+class ScrollingIn(BaseModel):
+    minutes: int = Field(ge=1, le=600)
+
+
+@router.post("/screen-time/noticed")
+async def scrolling(body: ScrollingIn, device_id: int = Depends(current_device)):
+    async with dbmod.session() as db:
+        nudge = await screentime.noticed(db, await dbmod.get_settings(db), body.minutes)
+        await db.commit()
+    return {"nudge": nudge}
+
+
 # ------------------------------------------------------------------ chat
 
 
@@ -210,12 +305,26 @@ class MessageIn(BaseModel):
     spoken: bool = False
     # Made up by the app for each message, so a repeated request isn't answered twice.
     client_id: str = Field(min_length=8, max_length=64)
+    # A picture shared from another app: a JPEG in base64, made smaller by the phone.
+    picture: str = Field(default="", max_length=4_000_000)
+
+
+def _checked_picture(data: str) -> str | None:
+    if not data:
+        return None
+    try:
+        start = base64.b64decode(data, validate=True)[:3]
+    except ValueError:
+        start = b""
+    if start != b"\xff\xd8\xff":
+        raise HTTPException(422, "I can't read that picture.")
+    return data
 
 
 _turns: dict[str, asyncio.Task] = {}
 
 
-async def _answer(text: str, spoken: bool) -> dict:
+async def _answer(text: str, spoken: bool, picture: str | None) -> dict:
     back = await limits.touch()
     refusal = await limits.count_message()
     if refusal:
@@ -226,7 +335,7 @@ async def _answer(text: str, spoken: bool) -> dict:
         return {"text": refusal, "replies": []}
     if back:
         await scheduler.start_user()
-    turn = await engine.run_turn(user_text=text, voice=spoken)
+    turn = await engine.run_turn(user_text=text, voice=spoken, picture=picture)
     if turn.notes.get("replan_checkins"):
         await scheduler.replan_today()
     return {"text": turn.text, "replies": turn.replies}
@@ -249,11 +358,12 @@ async def send(body: MessageIn, device_id: int = Depends(current_device)):
     text = body.text.strip()
     if not text:
         raise HTTPException(422, "The message is empty.")
+    picture = _checked_picture(body.picture)
     key = f"{device_id}:{body.client_id}"
     task = _turns.get(key)
     if task is None:
         # Its own task: the answer is finished and saved even if the phone loses the connection.
-        task = _turns[key] = asyncio.create_task(_answer(text, body.spoken))
+        task = _turns[key] = asyncio.create_task(_answer(text, body.spoken, picture))
         for old in list(_turns)[:-50]:
             if _turns[old].done():
                 del _turns[old]

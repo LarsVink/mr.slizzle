@@ -14,7 +14,7 @@ from typing import Awaitable, Callable
 from sqlalchemy import delete, select, update
 
 from app import db as dbmod
-from app import gcal, limits, places, tasks, tenant, weather
+from app import gcal, limits, places, screentime, tasks, tenant, weather
 from app.coach import engine
 from app.coach.context import due_topics
 from app.coach.tools import CHECKBACK_DAYS, get_brief_time
@@ -58,7 +58,7 @@ BRIEF_QUIET_AFTER = timedelta(minutes=60)  # no random check-in this soon after 
 
 USERS_AT_ONCE = 5
 # Messages he starts himself. Guests don't get these after a long silence or when the day's budget is used up.
-OPTIONAL_KINDS = {"brief", "checkin", "weekly_review", "followup", "place"}
+OPTIONAL_KINDS = {"brief", "checkin", "weekly_review", "followup", "place", screentime.KIND}
 
 # deliver(text, kind, quick replies) -> True when sent. Set by app.main.
 Sender = Callable[[str, str, list[str]], Awaitable[bool]]
@@ -397,6 +397,13 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
             "with everything they can get at this shop, named plainly, so it reads at a glance while walking in. Only things that clearly fit this shop. "
             "Add quick replies Done, Not yet, Later. Don't explain that you saw where they are. If there is nothing to get here, reply with exactly [[SKIP]]."
         )
+    if reminder.kind == screentime.KIND:
+        return (
+            f"Their phone noticed about {reminder.text} minutes of scrolling in a row, and it is still going on. They asked for a nudge when that happens. "
+            "Write one or two short, light sentences: no blame, no lecture, nothing about how much they scroll in general. Name one thing from their list with its tiny first action, small enough to do before opening the next app. "
+            "Add quick replies On it, Later, Not today. You don't know which app it was, so don't guess. "
+            "If the chat shows they are resting on purpose, are ill or have a hard day, or you wrote them in the last half hour, reply with exactly [[SKIP]]."
+        )
     if reminder.kind == "commitment":
         if reminder.text.startswith("NUDGE"):
             return f"Commitment nudge: it is time for what the user committed to. {reminder.text}\nWrite a short, encouraging nudge with the very first tiny action."
@@ -451,6 +458,10 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
             reminder.status = "skipped"
             await db.commit()
             return "too late for the shop"
+        if reminder.kind == screentime.KIND and now - reminder.due_at > screentime.FRESH:
+            reminder.status = "skipped"
+            await db.commit()
+            return "too late for scrolling"
 
         if not await reachable(db, settings, reminder.kind):
             reminder.status = "skipped"
@@ -468,7 +479,7 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
             return "paused"
 
         if in_quiet_hours(now, tz, settings.quiet_start, settings.quiet_end):
-            if reminder.kind in ("followup", "place"):
+            if reminder.kind in ("followup", "place", screentime.KIND):
                 reminder.status = "skipped"
                 await db.commit()
                 return f"{reminder.kind} in quiet hours, dropped"

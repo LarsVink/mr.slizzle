@@ -430,24 +430,3 @@ async def test_guests_share_a_daily_budget(client, fake_claude, monkeypatch):
     await client.delete("/api/account", headers=ann)  # starting over doesn't reset it
     again = await _sign_in(client, "ann")
     assert (await client.post("/api/messages", json={"text": "hi", "client_id": "message-3"}, headers=again)).json()["text"] == limits.TOO_BUSY
-
-
-async def test_calendar_is_the_owners_alone(client, monkeypatch):
-    monkeypatch.setattr(gcal, "config", type(config)(google_client_id="a", google_client_secret="b", token_encryption_key="c", public_base_url="https://x"))
-
-    async def events(*a):
-        return [{"summary": "Secret meeting", "start": {"dateTime": "2099-01-01T10:00:00Z"}, "end": {"dateTime": "2099-01-01T11:00:00Z"}}]
-
-    monkeypatch.setattr(gcal, "list_events", events)
-    context.clear_calendar_cache()
-    await _sign_in(client, "ann")
-    for user, sees in ((tenant.OWNER_ID, True), (await _user_id("ann"), False)):
-        with tenant.as_user(user):
-            async with dbmod.session() as db:
-                settings = await dbmod.get_settings(db)
-                settings.timezone = "Europe/Luxembourg"
-                assert ("Secret meeting" in await context.calendar_block(db, settings)) is sees
-                if not sees:
-                    with pytest.raises(gcal.NotConfigured):
-                        await gcal.start_auth(db)
-    context.clear_calendar_cache()

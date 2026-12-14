@@ -9,12 +9,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import secrets
 from datetime import datetime, timezone
 
+import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import db as dbmod
 from app import tenant
 from app.config import config
 from app.models import CalendarAuth
@@ -22,12 +25,23 @@ from app.timeutil import fmt_local, to_local, utcnow
 
 log = logging.getLogger(__name__)
 
-SCOPES = ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.readonly"]
+SCOPES = ["https://www.googleapis.com/auth/calendar.events"]  # reading and adding events, nothing else
 CALLBACK_PATH = "/google/callback"
+APP_RETURN = "mrslizzle-calendar://done"
+# What Google sends back starts with how it was asked for. "app.": the phone that asked has to finish it, so a
+# connect link sent to someone else can't hand over their calendar. "link.": a link from the owner's own chat.
+APP, LINK = "app.", "link."
+
+# People can have granted more or less than asked. finish_auth checks what matters.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 
 class NotConnected(Exception):
     pass
+
+
+class Expired(NotConnected):
+    """It was connected, but Google doesn't accept it any more."""
 
 
 class NotConfigured(Exception):
@@ -35,8 +49,12 @@ class NotConfigured(Exception):
 
 
 def available() -> bool:
-    """Whether the current user can connect a calendar."""
-    return config.calendar_enabled and tenant.current() == tenant.OWNER_ID
+    return config.calendar_enabled
+
+
+def offered() -> bool:
+    """Whether he may bring it up himself. Until Google approves the app, it would be a dead end for most people."""
+    return available() and (tenant.current() == tenant.OWNER_ID or config.calendar_approved)
 
 
 def _fernet() -> Fernet:
@@ -65,15 +83,15 @@ def _flow(state: str | None = None):
     return flow
 
 
-async def start_auth(db: AsyncSession) -> str:
-    """Create a one-time connect URL (owner only: Google has to approve the app before others can use it). The user opens it, signs in with Google, and is sent back to /google/callback."""
+async def start_auth(db: AsyncSession, via: str) -> str:
+    """Create a one-time connect URL for the current user. They sign in with Google and are sent back to /google/callback."""
     if not config.calendar_enabled:
         raise NotConfigured("Google Calendar is not set up on the server yet (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY and a public URL are needed).")
-    if not available():
-        raise NotConfigured("Connecting a calendar isn't possible for this user yet.")
-    state = secrets.token_urlsafe(24)
+    if via == LINK and tenant.current() != tenant.OWNER_ID:
+        raise NotConfigured("There is no link for them. They connect it in the app: Settings, Connections, Google Calendar.")
+    state = via + secrets.token_urlsafe(24)
     flow = _flow(state)
-    url, _ = flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true")
+    url, _ = flow.authorization_url(access_type="offline", prompt="consent")
     auth = await db.get(CalendarAuth, tenant.current()) or CalendarAuth()
     auth.oauth_state = state
     auth.code_verifier = getattr(flow, "code_verifier", None)
@@ -85,17 +103,57 @@ async def start_auth(db: AsyncSession) -> str:
 async def finish_auth(db: AsyncSession, state: str, code: str) -> None:
     auth = await db.get(CalendarAuth, tenant.current())
     if auth is None or not auth.oauth_state or not secrets.compare_digest(auth.oauth_state, state or ""):
-        raise ValueError("This link has expired. Ask the coach for a new one.")
+        raise ValueError("That took too long or was already used. Start again.")
     flow = _flow(state)
     if auth.code_verifier:
         flow.code_verifier = auth.code_verifier
     await asyncio.to_thread(flow.fetch_token, code=code)
     creds = flow.credentials
+    granted = flow.oauth2session.token.get("scope") or SCOPES
+    if SCOPES[0] not in (granted.split() if isinstance(granted, str) else granted):
+        raise ValueError("Google didn't give access to your calendar. Try again and leave the calendar box ticked.")
+    if not creds.refresh_token:
+        raise ValueError("Google only gave short access. Try again.")
     auth.encrypted_credentials = _fernet().encrypt(creds.to_json().encode()).decode()
     auth.oauth_state = None
     auth.code_verifier = None
     auth.connected_at = utcnow()
     await db.commit()
+
+
+async def status(db: AsyncSession) -> str:
+    """"none" (not set up on this server), "off", "on" or "again" (has to be connected again)."""
+    if not available():
+        return "none"
+    try:
+        await _credentials(db)
+    except Expired:
+        return "again"
+    except NotConnected:
+        return "off"
+    except Exception as exc:  # Google can't be reached right now
+        log.warning("calendar check failed: %s", type(exc).__name__)
+    return "on"
+
+
+async def disconnect(db: AsyncSession) -> None:
+    """Delete the access here and give it back to Google."""
+    auth = await db.get(CalendarAuth, tenant.current())
+    if auth is None:
+        return
+    encrypted = auth.encrypted_credentials
+    auth.encrypted_credentials = auth.connected_at = auth.oauth_state = auth.code_verifier = None
+    await db.commit()
+    if not encrypted:
+        return
+    try:
+        info = json.loads(_fernet().decrypt(encrypted.encode()))
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post("https://oauth2.googleapis.com/revoke", data={"token": info.get("refresh_token") or info.get("token")})
+        if response.status_code != 200:
+            log.warning("calendar access could not be given back: HTTP %s", response.status_code)
+    except Exception as exc:
+        log.warning("calendar access could not be given back: %s", type(exc).__name__)
 
 
 async def _credentials(db: AsyncSession):
@@ -105,17 +163,28 @@ async def _credentials(db: AsyncSession):
         raise NotConnected()
     auth = await db.get(CalendarAuth, tenant.current())
     if auth is None or not auth.encrypted_credentials:
-        raise NotConnected()
+        raise Expired() if auth and auth.connected_at else NotConnected()
     try:
         info = json.loads(_fernet().decrypt(auth.encrypted_credentials.encode()))
     except InvalidToken as exc:
         log.error("calendar credentials could not be decrypted (TOKEN_ENCRYPTION_KEY changed?)")
-        raise NotConnected() from exc
+        raise Expired() from exc
     creds = Credentials.from_authorized_user_info(info, SCOPES)
     if not creds.valid and creds.refresh_token:
+        from google.auth.exceptions import RefreshError
         from google.auth.transport.requests import Request
 
-        await asyncio.to_thread(creds.refresh, Request())
+        try:
+            await asyncio.to_thread(creds.refresh, Request())
+        except RefreshError as exc:
+            if "invalid_grant" not in str(exc):
+                raise
+            # Taken back in the Google account, or ended by Google (after a week while the app is in testing).
+            log.warning("calendar access has ended")
+            async with dbmod.session() as own:  # saved also when the caller doesn't commit
+                (await own.get(CalendarAuth, tenant.current())).encrypted_credentials = None
+                await own.commit()
+            raise Expired() from exc
         auth.encrypted_credentials = _fernet().encrypt(creds.to_json().encode()).decode()
         await db.flush()
     return creds

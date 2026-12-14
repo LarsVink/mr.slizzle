@@ -70,7 +70,7 @@ export const BigButton = (p: { label: string; onPress: () => void; disabled?: bo
   </Pressable>
 );
 
-export const Row = (p: { icon?: IconName; title: string; detail?: string; value?: ReactNode; onPress?: () => void; style?: StyleProp<ViewStyle> }) => {
+export const Row = (p: { icon?: IconName; title: string; detail?: string; value?: ReactNode; checked?: boolean; onPress?: () => void; style?: StyleProp<ViewStyle> }) => {
   const inside = (
     <>
       {p.icon && (
@@ -83,11 +83,25 @@ export const Row = (p: { icon?: IconName; title: string; detail?: string; value?
         {!!p.detail && <Text style={type.small}>{p.detail}</Text>}
       </View>
       {typeof p.value === 'string' ? <Text style={[type.label, { color: color.inkSoft }]}>{p.value}</Text> : p.value}
+      {p.checked !== undefined && (
+        <View style={[s.ring, p.checked && s.ringOn]}>
+          {p.checked && (
+            <View style={{ transform: [{ scale: 0.75 }] }}>
+              <Icon name="check" />
+            </View>
+          )}
+        </View>
+      )}
     </>
   );
   const style = [s.row, p.icon ? s.rowIcon : s.rowPlain, p.style];
   return p.onPress ? (
-    <Pressable onPress={p.onPress} accessibilityRole="button" style={({ pressed }) => [style, pressed && { opacity: 0.65 }]}>
+    <Pressable
+      onPress={p.onPress}
+      accessibilityRole={p.checked === undefined ? 'button' : 'checkbox'}
+      accessibilityState={p.checked === undefined ? undefined : { checked: p.checked }}
+      style={({ pressed }) => [style, pressed && { opacity: 0.65 }]}
+    >
       {inside}
     </Pressable>
   ) : (
@@ -126,5 +140,7 @@ const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', backgroundColor: color.paper, borderRadius: 24, gap: 14 },
   rowIcon: { paddingVertical: 12, paddingLeft: 12, paddingRight: 16 },
   rowPlain: { paddingVertical: 17, paddingHorizontal: 20, minHeight: 56 },
+  ring: { width: 28, height: 28, borderRadius: 14, borderWidth: 2.2, borderColor: color.ink, alignItems: 'center', justifyContent: 'center' },
+  ringOn: { borderWidth: 0, backgroundColor: color.button },
   spot: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.page, alignItems: 'center', justifyContent: 'center' },
 });

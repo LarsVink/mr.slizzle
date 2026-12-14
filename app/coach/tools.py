@@ -523,7 +523,7 @@ async def set_reminder(ctx: ToolContext, args: dict) -> str:
 
 async def list_reminders(ctx: ToolContext, args: dict) -> str:
     rows = list((await ctx.db.execute(
-        select(Reminder).where(Reminder.status == "pending", Reminder.kind.not_in(["followup", "visit", "place"])).order_by(Reminder.due_at).limit(30)
+        select(Reminder).where(Reminder.status == "pending", Reminder.kind.not_in(["followup", "visit", "place", "scrolling"])).order_by(Reminder.due_at).limit(30)
     )).scalars())
     if not rows:
         return "No upcoming reminders."
@@ -584,7 +584,7 @@ async def create_calendar_block(ctx: ToolContext, args: dict) -> str:
 
 async def get_calendar_connect_link(ctx: ToolContext, args: dict) -> str:
     try:
-        url = await gcal.start_auth(ctx.db)
+        url = await gcal.start_auth(ctx.db, gcal.LINK)
     except gcal.NotConfigured as exc:
         raise ToolError(str(exc))
     return f"Connect link (valid for one use): {url}"
@@ -802,7 +802,7 @@ TOOL_DEFINITIONS: list[dict] = [
         ["title", "start", "end", "user_confirmed"],
     ),
     _tool("get_weather", "Weather forecast for the user's saved place: today, or up to 3 days.", {"days": I}),
-    _tool("get_calendar_connect_link", "Get a link the user opens to connect Google Calendar.", {}),
+    _tool("get_calendar_connect_link", "Get a link the user opens to connect Google Calendar, or where they can do it in the app.", {}),
     _tool("get_progress_stats", "Follow-through numbers, check-in answers, completed goals and habit gap history for the last N days.", {"days": I}),
     _tool(
         "update_settings",

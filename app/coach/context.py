@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import db as dbmod
-from app import gcal, places, tasks, tenant, weather
+from app import gcal, places, screentime, tasks, tenant, weather
 from app.coach import memory_store
 from app.coach.tools import ORIENTATION_STEPS, get_brief_time
 from app.models import Commitment, Goal, Habit, HabitLapse, Place, Reminder, Settings, Step, Summary
@@ -49,7 +49,7 @@ def orientation_block(settings: Settings) -> str:
         "Steps:",
     ]
     for step in ORIENTATION_STEPS:
-        text = ORIENTATION_GUIDE[step].format(quiet=f"{settings.quiet_start}-{settings.quiet_end}", voice=settings.voice_mode, calendar=", and offer the Google Calendar connect link" if gcal.available() else "")
+        text = ORIENTATION_GUIDE[step].format(quiet=f"{settings.quiet_start}-{settings.quiet_end}", voice=settings.voice_mode, calendar=", and offer to connect Google Calendar" if gcal.offered() else "")
         lines.append(f"[{'x' if step in done else ' '}] {step}: {text}")
     return "\n".join(lines)
 
@@ -84,7 +84,7 @@ async def calendar_block(db: AsyncSession, settings: Settings) -> str:
     import time
 
     if not gcal.available():
-        return "Google Calendar: can't be connected by this user yet. Don't offer it."
+        return "Google Calendar: not set up on this server. Don't offer it."
     key = (tenant.current(), settings.timezone)
     cached = _calendar_cache.get(key)
     if cached and time.monotonic() - cached[0] < 600:
@@ -94,8 +94,10 @@ async def calendar_block(db: AsyncSession, settings: Settings) -> str:
     end = start + timedelta(hours=48)
     try:
         events = await gcal.list_events(db, start, end)
+    except gcal.Expired:
+        text = "Google Calendar: the connection has ended. They can connect it again in the app: Settings, Connections. Mention it once, when appointments matter."
     except gcal.NotConnected:
-        text = "Google Calendar: not connected."
+        text = "Google Calendar: not connected. They can do that in the app: Settings, Connections." + ("" if gcal.offered() else " Don't bring it up yourself; only say this if they ask.")
     except Exception:  # calendar trouble must never block a reply
         log.exception("calendar read failed")
         text = "Google Calendar: could not be read right now."
@@ -210,6 +212,11 @@ async def build_context(db: AsyncSession, settings: Settings) -> tuple[str, str]
         parts.append("Places their phone notices: none. Their app can do it.")
     else:
         parts.append("Places: their app can't notice places yet. Don't offer it.")
+
+    # Screen time
+    watching = await dbmod.kv_get(db, screentime.STATE)
+    if watching:
+        parts.append(f"Screen time: {watching}. " + ("Their phone tells you when they've been scrolling for a while." if watching == "on" else "They can turn it on in the app: Settings, Connections."))
 
     # Upcoming reminders
     upcoming = list((await db.execute(

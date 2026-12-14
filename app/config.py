@@ -79,6 +79,8 @@ class Config:
     # Google Calendar
     google_client_id: str | None = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
     google_client_secret: str | None = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))
+    # Until Google has approved the app, only its test users can connect. Set this after that, so he offers it to everyone.
+    calendar_approved: bool = field(default_factory=lambda: (_env("CALENDAR_APPROVED", "false") or "false").lower() in ("true", "1", "yes", "on"))
 
     # Phone app notifications (Firebase service account key, as JSON)
     firebase_service_account: str | None = field(default_factory=lambda: _env("FIREBASE_SERVICE_ACCOUNT"))

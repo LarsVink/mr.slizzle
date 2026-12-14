@@ -6,6 +6,7 @@ import { Composer } from '../Composer';
 import { Face, FACE_SIZE, useReducedMotion, type Mood } from '../Face';
 import { listenForAnswers } from '../notifications';
 import { dropPlace, syncPlaces } from '../places';
+import type { Share } from '../shared';
 import { color, type } from '../theme';
 import { IconButton } from '../ui';
 import { say, stopTalking, useListening } from '../voice';
@@ -15,7 +16,7 @@ const SMALL = 0.62;
 const TINY = 0.36; // while the keyboard is open
 const REFRESH = 20_000;
 
-type Pending = { id: string; text: string; spoken: boolean; failed: boolean; sentAt: number };
+type Pending = { id: string; text: string; spoken: boolean; picture?: string; failed: boolean; sentAt: number };
 
 /** True when only the answer got lost on the way: the server does have the message. */
 const arrived = (p: Pending, messages: Message[]) =>
@@ -25,6 +26,8 @@ const arrived = (p: Pending, messages: Message[]) =>
 export function Talk({
   opened,
   chat,
+  shared,
+  onShared,
   onOpened,
   onList,
   onPlace,
@@ -33,6 +36,9 @@ export function Talk({
   opened: number;
   /** Start in the chat instead of at home. */
   chat: boolean;
+  /** Something from another app, to send to him right away. */
+  shared: Share | null;
+  onShared: () => void;
   onOpened: () => void;
   onList: () => void;
   onPlace: (place: Place) => void;
@@ -106,14 +112,14 @@ export function Talk({
   }, [opened, onOpened, refresh]);
 
   const send = useCallback(
-    async (text: string, spoken: boolean, retryId?: string) => {
+    async (text: string, spoken: boolean, retryId?: string, picture?: string) => {
       const id = retryId ?? newClientId();
       setProblem('');
       setChatting(true);
       const sentAt = Date.now();
-      setPending({ id, text, spoken, failed: false, sentAt });
+      setPending({ id, text, spoken, picture, failed: false, sentAt });
       try {
-        const { text: reply, replies } = await sendMessage(text, id, spoken);
+        const { text: reply, replies } = await sendMessage(text, id, spoken, picture);
         const stamp = Date.now();
         const at = new Date().toISOString();
         setMessages((old) => [
@@ -129,12 +135,24 @@ export function Talk({
         checkPlaces();
       } catch (error) {
         if (error instanceof NotConnected) return onDisconnected();
-        setPending({ id, text, spoken, failed: true, sentAt });
+        setPending({ id, text, spoken, picture, failed: true, sentAt });
         setProblem((error as Error).message);
       }
     },
     [checkPlaces, onDisconnected, refresh],
   );
+
+  useEffect(() => {
+    if (!shared || (pending && !pending.failed)) return;
+    onShared();
+    if (shared.problem) {
+      setChatting(true);
+      setProblem(shared.problem);
+      return;
+    }
+    if (pending?.failed && !pending.picture) setDraft((now) => now || pending.text); // don't lose what didn't get through
+    void send(shared.text, false, undefined, shared.picture);
+  }, [onShared, pending, send, shared]);
 
   const voice = useListening(
     useCallback((text: string) => void send(text, true), [send]),
@@ -228,7 +246,7 @@ export function Talk({
           ))}
           {pending && <Bubble mine text={pending.text} />}
           {pending?.failed && (
-            <Pressable onPress={() => void send(pending.text, pending.spoken, pending.id)} accessibilityRole="button" style={s.retry}>
+            <Pressable onPress={() => void send(pending.text, pending.spoken, pending.id, pending.picture)} accessibilityRole="button" style={s.retry}>
               <Text style={[type.label, { color: color.paper }]}>Send again</Text>
             </Pressable>
           )}

@@ -1,0 +1,4 @@
+{
+  "platforms": ["android"],
+  "android": { "modules": ["app.mrslizzle.phone.PhoneModule"] }
+}

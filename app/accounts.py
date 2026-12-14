@@ -14,7 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app import db as dbmod
-from app import tenant
+from app import gcal, tenant
 from app.coach import engine
 from app.config import config
 from app.models import Account, Base, CalendarAuth, Owned, Settings
@@ -147,6 +147,7 @@ async def delete_everything() -> None:
     owner = user_id == tenant.OWNER_ID
     async with engine.turn_lock(user_id):  # not in the middle of an answer
         async with dbmod.session() as db:
+            await gcal.disconnect(db)
             chat_id = (await dbmod.get_settings(db)).chat_id
             for model in personal_tables():
                 await db.execute(delete(model))

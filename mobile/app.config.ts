@@ -21,7 +21,7 @@ const config: ExpoConfig = {
   name: 'Mr. Slizzle',
   slug: 'mr-slizzle',
   scheme: 'mrslizzle',
-  version: '0.3.0',
+  version: '0.4.0',
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
@@ -29,7 +29,7 @@ const config: ExpoConfig = {
   ios: { bundleIdentifier: 'app.mrslizzle', supportsTablet: false },
   android: {
     package: 'app.mrslizzle',
-    versionCode: 6,
+    versionCode: 7,
     softwareKeyboardLayoutMode: 'resize',
     allowBackup: false,
     // Libraries ask for these, but the app doesn't use them.
@@ -46,6 +46,8 @@ const config: ExpoConfig = {
   plugins: [
     'expo-font',
     'expo-secure-store',
+    'expo-background-task',
+    'expo-web-browser',
     [
       'expo-location',
       {

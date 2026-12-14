@@ -1,20 +1,25 @@
 import { FamiljenGrotesk_500Medium, FamiljenGrotesk_600SemiBold, FamiljenGrotesk_700Bold, useFonts } from '@expo-google-fonts/familjen-grotesk';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, KeyboardAvoidingView, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { isConnected, type Place } from './src/api';
+import { onCalendarReturn } from './src/calendar';
 import { onTap, setUpNotifications } from './src/notifications';
 import { clearPlaces } from './src/places';
 import { Connect } from './src/screens/Connect';
+import { Connections } from './src/screens/Connections';
 import { Settings, Tracking } from './src/screens/Lists';
+import { ScreenTime } from './src/screens/ScreenTime';
 import { Spot } from './src/screens/Spot';
 import { Talk } from './src/screens/Talk';
 import { Today } from './src/screens/Today';
+import { clearScreenTime, syncScreenTime } from './src/screentime';
+import { onShare, type Share } from './src/shared';
 import { color } from './src/theme';
 
-type Screen = 'loading' | 'connect' | 'talk' | 'today' | 'tracking' | 'settings' | 'login' | 'spot';
-const behind: Partial<Record<Screen, Screen>> = { today: 'talk', tracking: 'today', settings: 'tracking', spot: 'talk' };
+type Screen = 'loading' | 'connect' | 'talk' | 'today' | 'tracking' | 'settings' | 'connections' | 'screentime' | 'login' | 'spot';
+const behind: Partial<Record<Screen, Screen>> = { today: 'talk', tracking: 'today', settings: 'tracking', connections: 'settings', screentime: 'connections', spot: 'talk' };
 
 export default function App() {
   const [fontsReady, fontError] = useFonts({ FamiljenGrotesk_500Medium, FamiljenGrotesk_600SemiBold, FamiljenGrotesk_700Bold });
@@ -33,15 +38,46 @@ export default function App() {
     [],
   );
 
+  // So does something shared from another app. Someone who isn't signed in yet gets to it after that.
+  const [shared, setShared] = useState<Share | null>(null);
+  useEffect(
+    () =>
+      onShare((share) => {
+        setShared(share);
+        setScreen((now) => (now === 'loading' || now === 'connect' ? now : 'talk'));
+      }),
+    [],
+  );
+  const sent = useCallback(() => setShared(null), []);
+
+  // Back from Google's page. Android may have closed the app while that was open.
+  const [calendar, setCalendar] = useState<string | null>(null);
+  const toConnections = useRef(false);
+  useEffect(
+    () =>
+      onCalendarReturn((address) => {
+        toConnections.current = true;
+        setCalendar(address);
+        setScreen((now) => (now === 'loading' || now === 'connect' ? now : 'connections'));
+      }),
+    [],
+  );
+  const calendarSeen = useCallback(() => {
+    toConnections.current = false;
+    setCalendar(null);
+  }, []);
+
   const seen = useCallback(() => setOpened(0), []);
   const enter = useCallback(() => {
-    setScreen('talk');
+    setScreen(toConnections.current ? 'connections' : 'talk');
     void setUpNotifications().catch(() => {});
+    void syncScreenTime().catch(() => {});
   }, []);
   const leave = useCallback(() => {
     setSpot(null);
     setScreen('connect');
     void clearPlaces().catch(() => {});
+    void clearScreenTime().catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -72,6 +108,8 @@ export default function App() {
                 <Talk
                   opened={opened}
                   chat={spot !== null}
+                  shared={shared}
+                  onShared={sent}
                   onOpened={seen}
                   onList={() => {
                     setSpot(null);
@@ -87,7 +125,11 @@ export default function App() {
               {screen === 'spot' && spot && <Spot place={spot} onDone={() => setScreen('talk')} onDisconnected={leave} />}
               {screen === 'today' && <Today onBack={() => setScreen('talk')} onGoals={() => setScreen('tracking')} onDisconnected={leave} />}
               {screen === 'tracking' && <Tracking onBack={() => setScreen('today')} onSettings={() => setScreen('settings')} onDisconnected={leave} />}
-              {screen === 'settings' && <Settings onBack={() => setScreen('tracking')} onLogin={() => setScreen('login')} onDisconnected={leave} />}
+              {screen === 'settings' && <Settings onBack={() => setScreen('tracking')} onLogin={() => setScreen('login')} onConnections={() => setScreen('connections')} onDisconnected={leave} />}
+              {screen === 'connections' && (
+                <Connections calendar={calendar} onCalendar={calendarSeen} onBack={() => setScreen('settings')} onScreenTime={() => setScreen('screentime')} onDisconnected={leave} />
+              )}
+              {screen === 'screentime' && <ScreenTime onBack={() => setScreen('connections')} onDisconnected={leave} />}
               {screen === 'login' && <Connect onConnected={() => setScreen('settings')} onCancel={() => setScreen('settings')} />}
             </KeyboardAvoidingView>
           </SafeAreaView>

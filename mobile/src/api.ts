@@ -116,8 +116,18 @@ export const removePlace = (id: number) => request('DELETE', `/places/${id}`);
 export const sendPlaceEvent = (id: number, event: 'arrived' | 'left', at: string) => request('POST', `/places/${id}/event`, { event, at });
 export const savePushToken = (push_token: string) => request('PUT', '/push-token', { push_token });
 
-/** Sending the same clientId again never gets a second answer, so retrying is safe. */
-export const sendMessage = (text: string, clientId: string, spoken = false) =>
-  request<{ text: string; replies?: string[] }>('POST', '/messages', { text, spoken, client_id: clientId }, 180_000);
+/** Sending the same clientId again never gets a second answer, so retrying is safe. `picture` is a JPEG in base64. */
+export const sendMessage = (text: string, clientId: string, spoken = false, picture = '') =>
+  request<{ text: string; replies?: string[] }>('POST', '/messages', { text, spoken, client_id: clientId, picture }, 180_000);
+
+/** `calendar`: "none" isn't possible on this server, "again" has to be connected again. `telegram` is null without Telegram. */
+export type Connections = { calendar: 'none' | 'off' | 'on' | 'again'; telegram: 'always' | 'backup' | null };
+export const getConnections = () => request<Connections>('GET', '/connections');
+export const startCalendar = async () => (await request<{ url: string }>('POST', '/calendar/connect')).url;
+export const finishCalendar = (state: string, code: string) => request<Connections>('POST', '/calendar/finish', { state, code }, 60_000);
+export const disconnectCalendar = () => request<Connections>('DELETE', '/calendar');
+export const setTelegram = (nudges: 'always' | 'backup') => request<Connections>('PUT', '/telegram', { nudges });
+export const saveScreenTime = (on: boolean) => request('PUT', '/screen-time', { on });
+export const reportScrolling = async (minutes: number) => (await request<{ nudge: boolean }>('POST', '/screen-time/noticed', { minutes })).nudge;
 
 export const newClientId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;

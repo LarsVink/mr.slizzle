@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 import { deleteAccount, disconnect, getAccount, getTracking, NotConnected, PRIVACY, type Account, type Item, type Tracking as Data } from '../api';
 import { setUpNotifications } from '../notifications';
-import { dropPlace, placeStatus } from '../places';
 import { color, type } from '../theme';
 import { BigButton, IconButton, Page, Row, type IconName } from '../ui';
 import { getPause, getReadAloud, pauses, setPause, setReadAloud, type Pause } from '../voice';
@@ -56,20 +55,18 @@ export function Tracking(p: { onBack: () => void; onSettings: () => void; onDisc
 
 const pauseLabel: Record<Pause, string> = { short: 'A short pause', normal: 'A normal pause', long: 'A long pause', press: 'I press you' };
 
-export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconnected: () => void }) {
+export function Settings(p: { onBack: () => void; onLogin: () => void; onConnections: () => void; onDisconnected: () => void }) {
   const [aloud, setAloud] = useState<boolean | null>(null);
   const [pause, setPauseState] = useState<Pause | null>(null);
   const [nudges, setNudges] = useState<boolean | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
-  const [sure, setSure] = useState<'leave' | 'delete' | 'places' | null>(null);
-  const [noticed, setNoticed] = useState<Awaited<ReturnType<typeof placeStatus>> | null>(null);
+  const [sure, setSure] = useState<'leave' | 'delete' | null>(null);
   const [problem, setProblem] = useState('');
   const { onDisconnected } = p;
   useEffect(() => {
     void getReadAloud().then(setAloud);
     void getPause().then(setPauseState);
     void setUpNotifications().then(setNudges).catch(() => setNudges(false));
-    void placeStatus().then(setNoticed).catch(() => {});
     getAccount()
       .then(setAccount)
       .catch((error) => (error instanceof NotConnected ? onDisconnected() : setProblem((error as Error).message)));
@@ -87,18 +84,6 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
     }
   };
 
-  const forgetPlaces = async () => {
-    setProblem('');
-    try {
-      for (const place of noticed?.places ?? []) await dropPlace(place.id);
-    } catch (error) {
-      if (error instanceof NotConnected) return onDisconnected();
-      setProblem((error as Error).message);
-    }
-    setSure(null);
-    void placeStatus().then(setNoticed).catch(() => {});
-  };
-
   return (
     <Page title="Settings" onBack={p.onBack}>
       {account && (
@@ -108,6 +93,7 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
           onPress={account.login ? undefined : p.onLogin}
         />
       )}
+      <Row title="Connections" detail="Calendar, sharing, screen time and places" onPress={p.onConnections} />
       <Row
         title="Reads replies aloud"
         value={aloud === null ? '' : aloud ? 'When you talk' : 'Off'}
@@ -126,14 +112,7 @@ export function Settings(p: { onBack: () => void; onLogin: () => void; onDisconn
           void setPause(next);
         }}
       />
-      <Row title="Nudges" value={nudges === null || !account ? '' : account.telegram ? (nudges ? 'Here and Telegram' : 'In Telegram') : nudges ? 'On' : 'Off'} onPress={nudges === false ? () => void Linking.openSettings() : undefined} />
-      {!!noticed?.places.length && (
-        <Row
-          title={sure === 'places' ? 'Tap again to stop noticing' : 'Places I notice'}
-          detail={noticed.allowed ? noticed.places.map((place) => place.name).join(', ') : 'Off: your phone doesn\'t allow location all the time'}
-          onPress={() => (!noticed.allowed ? void Linking.openSettings() : sure === 'places' ? void forgetPlaces() : setSure('places'))}
-        />
-      )}
+      <Row title="Nudges on this phone" value={nudges === null ? '' : nudges ? 'On' : 'Off'} onPress={nudges === false ? () => void Linking.openSettings() : undefined} />
       <Row
         title={sure === 'leave' ? 'Tap again to sign out' : 'Sign out on this phone'}
         detail={sure === 'leave' ? (account?.login ? 'Nothing is deleted. Sign in again to come back.' : "Nothing is deleted, but without a login you need a new code to come back.") : undefined}

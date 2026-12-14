@@ -7,9 +7,10 @@ import html
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app import db as dbmod
 from app import gcal, handlers, mobile_api, scheduler, telegram_api, tenant
@@ -90,6 +91,10 @@ This can include things you tell him about your health, such as your ADHD.</li>
 <li><b>Places, only if you ask for it:</b> the name you give a place, such as "Gym", and when you last arrived there.
 Where it is stays on your phone: your phone compares its own location and only tells us that you arrived or left.
 We never receive your location. You can turn this off in the app's settings or in your phone's.</li>
+<li><b>Screen time, only if you turn it on:</b> whether it is on, and when he nudged you about it. Which apps you use
+stays on your phone: it only tells us that you have been scrolling for about so many minutes, so the coach can nudge you.</li>
+<li><b>What you share from other apps:</b> a text or link is kept like any chat message. A picture is read once to answer
+you, and is not stored on our server.</li>
 <li><b>Settings:</b> such as time zone, quiet hours, the town for your weather and any crisis contacts you give.</li>
 <li><b>Your phone:</b> an address for notifications, and when the app was last used.</li>
 </ul>
@@ -106,9 +111,9 @@ We never receive your location. You can turn this off in the app's settings or i
 The person who runs this server can technically reach the database, as with any small service.</p>
 
 <h2>Google Calendar</h2>
-<p>A calendar can currently only be connected by the person who runs this server. Then the coach reads events
-(titles and times) to plan around them, and creates events only after a clear yes. The access token is
-stored encrypted. Calendar data is kept for at most 10 minutes, and is shared with no one except in requests to the Claude API.</p>
+<p>Only if you connect it. Then the coach reads events (titles and times) to plan around them, and creates events
+only after a clear yes. The access token is stored encrypted. Calendar data is kept for at most 10 minutes, and is shared
+with no one except in requests to the Claude API. Disconnecting in the app deletes the access and gives it back to Google.</p>
 <p>The use and transfer of information received from Google APIs adheres to the
 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API
 Services User Data Policy</a>, including the Limited Use requirements.</p>
@@ -157,6 +162,9 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
 
 @app.get("/google/callback", response_class=HTMLResponse)
 async def google_callback(state: str = "", code: str = "", error: str = ""):
+    if state.startswith(gcal.APP):  # back to the phone that asked, which finishes it (see app.gcal)
+        back = {"error": error} if error else {"state": state, "code": code}
+        return RedirectResponse(f"{gcal.APP_RETURN}?{urlencode(back)}", status_code=302)
     if error:
         return HTMLResponse(f"<h2>Not connected</h2><p>Google said: {html.escape(error)}. You can close this page.</p>", status_code=400)
     try:
@@ -167,7 +175,7 @@ async def google_callback(state: str = "", code: str = "", error: str = ""):
         return HTMLResponse(f"<h2>Not connected</h2><p>{html.escape(str(exc))}</p>", status_code=400)
     except Exception:
         log.exception("Google OAuth failed")
-        return HTMLResponse("<h2>Not connected</h2><p>Something went wrong. Ask the coach for a new link.</p>", status_code=500)
+        return HTMLResponse("<h2>Not connected</h2><p>Something went wrong. Send /calendar for a new link.</p>", status_code=500)
     ctxmod.clear_calendar_cache()
     _spawn(alert("Google Calendar is connected. I'll keep your appointments in mind and can add time blocks when you say yes."))
     return HTMLResponse("<h2>Google Calendar connected</h2><p>You can close this page and go back to Telegram.</p>")

@@ -4,11 +4,13 @@ One Expo (React Native) codebase with a separate build for Android and for iPhon
 same server as the Telegram bot, so memory, goals, reminders and chat are shared.
 
 - `App.tsx`: which screen is showing
-- `src/screens`: connect, home and chat (`Talk`), the task list (`Today`), goals, habits and phone settings (`Lists`), saving a place (`Spot`)
+- `src/screens`: connect, home and chat (`Talk`), the task list (`Today`), goals, habits and phone settings (`Lists`), everything he connects to (`Connections`, `ScreenTime`), saving a place (`Spot`)
 - `src/Face.tsx`: Mr. Slizzle and his four moods
 - `src/voice.ts`: listening and reading aloud, both done by the phone
 - `src/notifications.ts`: nudges with answer buttons
 - `src/places.ts`: noticing a place such as the gym; where it is stays on the phone
+- `src/calendar.ts`, `src/shared.ts`, `src/screentime.ts`: Google Calendar, the Share button of other apps, and the nudge while scrolling
+- `modules/phone`: the Android code behind those three
 - `src/api.ts`: the server connection
 - `src/theme.ts`: Marigold colors and type, named as in the Figma file
 
@@ -30,6 +32,15 @@ After "this is my gym" in the chat, the app offers a button to save the spot (`S
 geofence of 150 meters, also when the app is closed, and `src/places.ts` reports only "arrived" and "left". The server does the
 rest in `app/places.py`. It needs the location permission "Allow all the time". Google Play asks for a declaration and a short
 video about that before an app with background location can be published.
+
+## Connections
+
+- **Coming in from outside.** Shared items and the way back from Google's page arrive in `EntryActivity`, which keeps them and then
+  opens the app. Android drops them when they are sent to the app itself while it starts, and hands old ones out twice.
+- **Screen time** needs "App usage data" in the phone's settings. Every ten minutes or so `src/screentime.ts` looks whether the
+  chosen apps have been open long enough in a row, and reports only the minutes; `app/screentime.py` decides about a nudge. On a
+  phone where the app wasn't installed from a store, that switch can be grey until "Allow restricted settings" is chosen.
+  Google Play asks for a declaration about this permission too. An iPhone doesn't offer this to ordinary apps.
 
 ## Building for Android
 

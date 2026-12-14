@@ -188,13 +188,15 @@ def _refusal_text(settings) -> str:
     )
 
 
-async def run_turn(*, user_text: str | None = None, voice: bool = False, trigger: str | None = None, effort: str | None = None) -> TurnResult:
-    """Run one coach turn. Either user_text (a message from the user) or trigger (scheduler) is given."""
+async def run_turn(*, user_text: str | None = None, voice: bool = False, trigger: str | None = None, effort: str | None = None, picture: str | None = None) -> TurnResult:
+    """Run one coach turn. Either user_text (a message from the user) or trigger (scheduler) is given.
+
+    picture: a JPEG in base64 that goes with user_text. Only this turn sees it; it isn't saved."""
     async with turn_lock(tenant.current()), _turn_slots:
-        return await _run_turn(user_text=user_text, voice=voice, trigger=trigger, effort=effort)
+        return await _run_turn(user_text=user_text, voice=voice, trigger=trigger, effort=effort, picture=picture)
 
 
-async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, effort: str | None) -> TurnResult:
+async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, effort: str | None, picture: str | None) -> TurnResult:
     result = TurnResult()
     async with dbmod.session() as db:
         settings = await dbmod.get_settings(db)
@@ -208,6 +210,8 @@ async def _run_turn(*, user_text: str | None, voice: bool, trigger: str | None, 
         if not messages:
             messages = [{"role": "user", "content": "(No messages yet.)"}]
         messages[-1]["content"] = [{"type": "text", "text": messages[-1]["content"], "cache_control": CACHE}]
+        if picture:
+            messages[-1]["content"].insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": picture}})
 
         steady, live = await ctxmod.build_context(db, settings)
         system = [
