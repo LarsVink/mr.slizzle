@@ -33,7 +33,7 @@ ORIENTATION_GUIDE = {
     "adhd": "Their ADHD: where it hits hardest, what they have tried, what helped and what did not.",
     "coaching_style": "How to coach them: tone, how hard to push, what makes them shut down.",
     "practical": "Practical: confirm quiet hours (currently {quiet}), one or two check-ins a day at random times, voice replies (currently '{voice}'), crisis contacts for their country, the morning brief time and their town for the weather{calendar}.",
-    "first_goals": "First goals: one to three goals, each concrete, with why it matters; set the first small step and an if-then commitment for at least one.",
+    "first_goals": "First goals: one to three goals, each concrete, with why it matters; agree on what comes next and an if-then commitment for at least one.",
     "habits": "Habits: any habit they want to build or bring back, with a cue and a smallest version.",
 }
 
@@ -121,7 +121,7 @@ async def build_context(db: AsyncSession, settings: Settings) -> tuple[str, str]
     live: list[str] = [f"Now: {now_local.strftime('%A %Y-%m-%d %H:%M')} ({tz})."]
     parts: list[str] = [
         f"Settings: quiet hours {settings.quiet_start}-{settings.quiet_end}; check-ins {settings.checkins_min}-{settings.checkins_max} per day "
-        f"between {settings.checkin_window_start} and {settings.checkin_window_end}; {settings.followups} follow-ups; voice replies '{settings.voice_mode}'; "
+        f"between {settings.checkin_window_start} and {settings.checkin_window_end}; {settings.followups} follow-up(s) on an unanswered reminder or check-up, none on a random check-in; voice replies '{settings.voice_mode}'; "
         f"proactive messages {'PAUSED by the user' if settings.paused else 'on'}.",
         "They talk to you in: " + ("Telegram, and maybe the phone app too." if settings.chat_id else "the phone app, not Telegram. It has no commands, and speaks your replies itself, so skip the voice setting."),
         f"Crisis contacts: {settings.crisis_contacts or 'not saved yet (ask during orientation)'}",

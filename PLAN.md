@@ -71,7 +71,7 @@ One Railway service runs three things in one process: the webhook that receives 
 1. Every 30 seconds the scheduler looks for reminders that are due.
 2. For each one it runs the coach engine with an instruction like "A check-in is due" plus your context, so the message is written fresh and fits your day.
 3. It sends the message, marks the reminder done, and creates the next one if it repeats.
-4. If you do not answer, it follows up three times, spaced out (about 45 minutes, 2 hours and 4 hours later), each one shorter and softer. Then it stops until the next check-in. Follow-ups never go out in quiet hours.
+4. If you do not answer a reminder or check-up, it follows up once, about 3 hours later. Random check-ins are not followed up, and are skipped while an earlier message that day is unanswered. (It used to be three follow-ups for everything; that was too much.) Follow-ups never go out in quiet hours.
 
 ### Check-in timing
 - **One or two check-ins a day, at random times.** Each night the scheduler picks tomorrow's count and times.
@@ -276,9 +276,9 @@ Each phase ends with something you can use.
 - `reminders` table, scheduler loop, repeat rules, time zone handling.
 - Reminder tools, so "remind me at 15:00" works in chat.
 - One or two check-ins a day at random times, picked each night.
-- Three spaced follow-ups when you do not answer.
+- One follow-up when you do not answer a reminder or check-up.
 - Quiet hours (midnight to 08:00), snooze, `/pause`.
-- **Done when:** you get a check-in without doing anything, an unanswered one is followed up three times and then stops, nothing arrives in quiet hours, and a reminder you asked for arrives on time after a redeploy.
+- **Done when:** you get a check-in without doing anything, an unanswered reminder is followed up once and then stops, nothing arrives in quiet hours, and a reminder you asked for arrives on time after a redeploy.
 
 ### Phase 3: Orientation, goals, habits and follow-through
 - The orientation flow (section 4.4), resumable, with `/orientation` to redo it.
@@ -370,7 +370,7 @@ A hard monthly spend limit in the Claude console protects against surprises.
 | Message storage | Only what matters. Raw messages deleted after 48 hours |
 | Quiet hours | Midnight to 08:00 (assumed from "12pm to 8 am") |
 | Check-ins | 1 to 2 a day at random times |
-| Follow-ups | Three after an unanswered message |
+| Follow-ups | One after an unanswered reminder or check-up, none after a random check-in |
 | Calendar | Google Calendar, read and add blocks |
 | Who builds | I write all the code, you create accounts and deploy |
 | Start | Orientation first, including first goals |

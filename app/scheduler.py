@@ -50,7 +50,8 @@ log = logging.getLogger(__name__)
 
 TICK_SECONDS = 30
 NIGHTLY_LOCAL_HOUR = 3
-FOLLOWUP_OFFSETS_MIN = [45, 120, 240, 360, 480]  # minutes after the original message
+FOLLOWUP_OFFSETS_MIN = [180, 360, 540, 720, 900]  # minutes after the original message
+NOT_CHASED = {"checkin", "weekly_review"}  # no answer to these is fine, so no follow-up
 HABIT_NUDGE_SPACING_DAYS = [1, 3, 7, 14]  # after each time a lapsed habit is brought up
 MIN_CHECKIN_GAP = timedelta(hours=3)
 TOPICS_PER_CHECKIN = 2
@@ -357,8 +358,8 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
             "- the weather in one line, with what it means for them (umbrella, jacket, a good window for a walk);\n"
             "- today's appointments with their times, in order;\n"
             "- what's on their task list. The app already shows the whole list, so with more than three, name the first one and say how many others wait. For reminders and commitments whose time you picked yourself, name the task but not the time, unless their preferences say they want times;\n"
-            "- end with the one thing to start with, or a light question about it.\n"
-            "Plain text; a short list is fine here. Skip empty parts rather than saying 'nothing'; on an empty day, say it's open and suggest one small thing from their goals. "
+            "- end with the name of the one thing to start with, or a light question about it. Not how to begin.\n"
+            "Plain text; a short list is fine here. Skip empty parts rather than saying 'nothing'; on an empty day, just say it's open. "
             "If no weather place is saved, end by asking which town they're in instead. Your personality can show in one line, not more.\n\n"
             + material
         )
@@ -367,7 +368,7 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
         base = (
             f"Scheduled check-in ({reminder.text}). Write a short, friendly check-in message, easy to answer in a few words. "
             "Use the calendar and open commitments to make it fit the moment. Early in the day it can help pick today's one thing; "
-            "later it can check on progress."
+            "later it can ask how something is going. Only ask: don't suggest how to begin or give them something to do."
         )
         if settings.orientation_state != "done":
             base += " Orientation is not finished: invite them to continue it where you left off."
@@ -386,8 +387,8 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
         sent = fmt_local(origin.sent_at, tz, with_date=False) if origin and origin.sent_at else "earlier"
         return (
             f"Follow-up {reminder.followup_index} of {total}. The user has not answered your message from {sent}:\n\"{origin_text}\"\n"
-            "Write a follow-up that is shorter and softer than the last message. Do not repeat it; offer an even easier way to answer "
-            "(a single word or emoji is fine). No guilt."
+            "Write a follow-up that is shorter and softer than the last message. Do not repeat it; make it easy to answer "
+            "(a single word or emoji is fine). No guilt, and don't mention that they haven't answered. Set no new reminder for it."
             + (" This is the last follow-up: make clear it is fine to pick this up later." if last else "")
             + " If the conversation shows it is no longer needed, reply with [[SKIP]]."
         )
@@ -400,20 +401,20 @@ def _trigger_text(reminder: Reminder, settings: Settings, topics: list[str], ori
     if reminder.kind == screentime.KIND:
         return (
             f"Their phone noticed about {reminder.text} minutes of scrolling in a row, and it is still going on. They asked for a nudge when that happens. "
-            "Write one or two short, light sentences: no blame, no lecture, nothing about how much they scroll in general. Name one thing from their list with its tiny first action, small enough to do before opening the next app. "
+            "Write one or two short, light sentences: no blame, no lecture, nothing about how much they scroll in general. Name one thing from their list they could do instead, without explaining how to begin. "
             "Add quick replies On it, Later, Not today. You don't know which app it was, so don't guess. "
             "If the chat shows they are resting on purpose, are ill or have a hard day, or you wrote them in the last half hour, reply with exactly [[SKIP]]."
         )
     if reminder.kind == "commitment":
         if reminder.text.startswith("NUDGE"):
-            return f"Commitment nudge: it is time for what the user committed to. {reminder.text}\nWrite a short, encouraging nudge with the very first tiny action."
+            return f"Commitment nudge: it is time for what the user committed to. {reminder.text}\nWrite a short, encouraging nudge: what it is time for, and nothing about how to begin."
         return (
             f"Commitment check: {reminder.text}\nAsk briefly how it went. When they answer, record the outcome. "
             "If the outcome is already recorded or clear from the conversation, reply with [[SKIP]]."
         )
     return (
-        f"Reminder due: {reminder.text}\nWrite the reminder message. Short, warm, with the first tiny action if there is one. "
-        "If it is a check-back on something they started, ask lightly whether the next step is done. "
+        f"Reminder due: {reminder.text}\nWrite the reminder message. Short and warm: just what it is about. "
+        "If it is a check-back on something they started, ask lightly whether it is done; only then may you add one easy way to begin, if it's the kind of thing that gets stuck. "
         "If the conversation clearly shows it is already done, reply with [[SKIP]]."
     )
 
@@ -431,6 +432,14 @@ def _next_repeat(due: datetime, repeat: str, tz: str) -> datetime | None:
     else:
         return None
     return to_utc(local_dt(nxt.date(), local.time().replace(tzinfo=None), tz), tz)
+
+
+async def _waiting_for_answer(db, now: datetime, tz: str) -> bool:
+    """Whether an earlier message today still has no answer. Then a random check-in would only pile on."""
+    start, _ = _day_bounds(to_local(now, tz).date(), tz)
+    return (await db.execute(
+        select(Checkin.id).where(Checkin.answered_at.is_(None), Checkin.sent_at >= start, Checkin.sent_at <= now).limit(1)
+    )).first() is not None
 
 
 async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | None = None) -> str:
@@ -477,6 +486,11 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
             reminder.status = "skipped"
             await db.commit()
             return "paused"
+
+        if reminder.kind == "checkin" and await _waiting_for_answer(db, now, tz):
+            reminder.status = "skipped"
+            await db.commit()
+            return "still waiting for an answer today"
 
         if in_quiet_hours(now, tz, settings.quiet_start, settings.quiet_end):
             if reminder.kind in ("followup", "place", screentime.KIND):
@@ -539,7 +553,8 @@ async def process_reminder(reminder_id: int, deliver: Sender, now: datetime | No
             # one follow-up chain at a time: a new message replaces older chains
             await db.execute(update(Reminder).where(Reminder.kind == "followup", Reminder.status == "pending").values(status="cancelled"))
             db.add(Checkin(reminder_id=reminder.id, kind=reminder.kind, sent_at=reminder.sent_at, topics=[t.split(" ", 1)[0] for t in topics]))
-            _add_followup(db, settings, origin_id=reminder.id, origin_sent=reminder.sent_at, index=1)
+            if reminder.kind not in NOT_CHASED:
+                _add_followup(db, settings, origin_id=reminder.id, origin_sent=reminder.sent_at, index=1)
         elif reminder.kind == "followup" and reminder.followup_index < settings.followups and origin and origin.sent_at:
             _add_followup(db, settings, origin_id=origin.id, origin_sent=origin.sent_at, index=reminder.followup_index + 1)
         await db.commit()

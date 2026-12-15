@@ -60,7 +60,7 @@ class Settings(Owned, Base):
     checkin_window_end: Mapped[str] = mapped_column(String(5), default="19:30")
     checkins_min: Mapped[int] = mapped_column(Integer, default=1)
     checkins_max: Mapped[int] = mapped_column(Integer, default=2)
-    followups: Mapped[int] = mapped_column(Integer, default=3)
+    followups: Mapped[int] = mapped_column(Integer, default=1)  # for reminders and check-ups; random check-ins are never chased
     # "spoken" = voice reply only when the user spoke, "always", "never"
     voice_mode: Mapped[str] = mapped_column(String(16), default="spoken")
     paused: Mapped[bool] = mapped_column(Boolean, default=False)

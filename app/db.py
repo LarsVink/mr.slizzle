@@ -10,7 +10,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, with_loader_criteria
 
@@ -88,6 +88,17 @@ async def init_db() -> None:
                 db.add(CalendarAuth())
             await db.commit()
     await tasks.adopt_commitments()
+    await _fewer_followups()
+
+
+async def _fewer_followups() -> None:
+    """Three follow-ups used to be the default, which was too much. Runs once, so a later choice for three stays."""
+    async with system_session() as db:
+        if await db.get(KeyValue, (tenant.OWNER_ID, "fewer_followups")):
+            return
+        await db.execute(update(Settings).where(Settings.followups == 3).values(followups=1))
+        db.add(KeyValue(user_id=tenant.OWNER_ID, key="fewer_followups", value="done"))
+        await db.commit()
 
 
 @asynccontextmanager

@@ -87,8 +87,8 @@ You can also just say things like "what do you know about me?", "forget that I s
 
 ## How it behaves
 
-- **Check-ins:** one or two a day at random times between 08:30 and 19:30, avoiding calendar events. Sundays end with a weekly review.
-- **Follow-ups:** if you don't answer, three gentle follow-ups about 45 minutes, 2 hours and 4 hours after the message. Then it stops until the next check-in.
+- **Check-ins:** one or two a day at random times between 08:30 and 19:30, avoiding calendar events. If an earlier message that day is still unanswered, the next check-in is skipped. Sundays end with a weekly review.
+- **Follow-ups:** an unanswered reminder or check-up gets one gentle follow-up after about 3 hours. Random check-ins get none. Ask the coach for more or fewer (0 to 5).
 - **Quiet hours:** midnight to 08:00. Nothing is sent then. Change them by asking the coach.
 - **Goals:** at most three active; other ideas go on a later list. When you finish one, it proposes the next. Finished goals get check-backs after about 1 week, 3 weeks and 2 months.
 - **Habits:** a habit missed about twice is marked lapsed and brought up gently, spaced out (after 1, 3, 7, then every 14 days) until you restart, pause or retire it. Every gap is recorded, and the coach tells you when a gap was shorter than the last one.

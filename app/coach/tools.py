@@ -738,7 +738,7 @@ TOOL_DEFINITIONS: list[dict] = [
         "Put something on the user's task list, which they see in the app and check off themselves. Open tasks carry over to the next day on their own.",
         {
             "title": {"type": "string", "description": "2 to 5 words, starting with a verb, in the user's words: 'Call the dentist'"},
-            "first_step": {"type": "string", "description": "The tiniest way to begin, under 8 words: 'Open the number, nothing else'"},
+            "first_step": {"type": "string", "description": "The tiniest way to begin, under 8 words: 'Open the number, nothing else'. The app shows it with the task, so leave it out of your reply."},
             "not_before": {**WHEN, "description": "Only if it can't or shouldn't be done yet: the local day it should appear, e.g. 2026-12-11T00:00"},
             "start_with_this": {"type": "boolean", "description": "Put it at the top, as the one to start with"},
             "place_id": {"type": "integer", "description": "Only if simply being at this saved place completes it"},
@@ -787,7 +787,7 @@ TOOL_DEFINITIONS: list[dict] = [
     _tool("list_habits", "List habits with state, last done time and gap history.", {}),
     _tool(
         "set_reminder",
-        "Set a reminder message for later. Also use it, without being asked, to check back on something the user started or announced that has a later step (laundry in the washer: ask if it is hung up). follow_up=true means up to 3 gentle follow-ups if the user does not answer. Pass task_id when it is about a task on the list, so it stops once they check that off.",
+        "Set a reminder message for later. Also use it, without being asked, to check back on something the user started or announced that has a later step (laundry in the washer: ask if it is hung up). follow_up=true means a gentle follow-up about 3 hours later if the user does not answer; use false for anything that doesn't need an answer. Pass task_id when it is about a task on the list, so it stops once they check that off.",
         {"text": S, "task_id": I, "due_at": WHEN, "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly"]}, "follow_up": B},
         ["text", "due_at"],
     ),

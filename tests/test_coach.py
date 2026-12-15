@@ -6,7 +6,7 @@ from app import db as dbmod
 from app import handlers, scheduler, telegram_api
 from app.coach import engine
 from app.coach.tools import ToolContext, run_tool
-from app.models import Checkin, Goal, Habit, HabitLapse, RecentMessage, Reminder, Summary, UsageDaily
+from app.models import Checkin, Goal, Habit, HabitLapse, KeyValue, RecentMessage, Reminder, Summary, UsageDaily
 from app.timeutil import to_local, to_utc, utcnow
 from tests.conftest import text_message, tool_message
 
@@ -282,38 +282,98 @@ async def _at_local(hour, minute=0, day=11):
     return to_utc(datetime(2026, 12, day, hour, minute), "Europe/Berlin")
 
 
-async def test_checkin_follows_up_three_times_then_stops(with_chat, fake_claude, monkeypatch):
-    fake_claude([text_message(f"message {i}") for i in range(10)])
-    sent = []
-
+def _scheduler_at(monkeypatch, sent):
+    """Runs the scheduler at a given moment, with a clock that follows along."""
     async def deliver(text, kind, options=()):
-        sent.append((kind, text))
+        sent.append(kind)
         return True
 
+    async def tick_at(t):
+        monkeypatch.setattr(scheduler, "utcnow", lambda: t)
+        return await scheduler.tick(deliver, now=t)
+
+    return tick_at
+
+
+async def test_unanswered_reminder_gets_one_followup(with_chat, fake_claude, monkeypatch):
+    fake_claude([text_message(f"message {i}") for i in range(10)])
+    sent = []
+    tick_at = _scheduler_at(monkeypatch, sent)
     t0 = await _at_local(10, 0)
     async with dbmod.session() as db:
         await dbmod.kv_set(db, "nightly_date", "2026-12-11")
-        db.add(Reminder(kind="checkin", due_at=t0, text="check-in 1 of 1 today", follow_up=True))
+        db.add(Reminder(kind="reminder", due_at=t0, text="Laundry went in. Ask if it's hung up."))
         await db.commit()
-
-    # fake clock: utcnow() inside the scheduler follows the tick time
-    clock = {"now": t0}
-    monkeypatch.setattr(scheduler, "utcnow", lambda: clock["now"])
-
-    async def tick_at(t):
-        clock["now"] = t
-        return await scheduler.tick(deliver, now=t)
-
     assert await tick_at(t0) == ["sent"]
-    for minutes in (45, 120, 240):
-        assert await tick_at(t0 + timedelta(minutes=minutes)) == ["sent"]
-    assert await tick_at(t0 + timedelta(minutes=600)) == []
-    assert [k for k, _ in sent] == ["checkin", "followup", "followup", "followup"]
+    assert await tick_at(t0 + timedelta(minutes=179)) == []
+    assert await tick_at(t0 + timedelta(minutes=180)) == ["sent"]
+    assert await tick_at(t0 + timedelta(minutes=800)) == []
+    assert sent == ["reminder", "followup"]
+
+
+async def test_unanswered_checkin_is_not_chased_and_stops_the_next(with_chat, fake_claude, monkeypatch):
+    fake_claude([text_message(f"message {i}") for i in range(10)])
+    sent = []
+    tick_at = _scheduler_at(monkeypatch, sent)
+    t0 = await _at_local(10, 0)
     async with dbmod.session() as db:
-        followups = (await db.execute(select(Reminder).where(Reminder.kind == "followup").order_by(Reminder.followup_index))).scalars().all()
-        assert [f.followup_index for f in followups] == [1, 2, 3]
-        checkins = (await db.execute(select(Checkin))).scalars().all()
-        assert len(checkins) == 1 and checkins[0].answered_at is None
+        await dbmod.kv_set(db, "nightly_date", "2026-12-11")
+        for hours in (0, 5, 6):
+            db.add(Reminder(kind="checkin", due_at=t0 + timedelta(hours=hours), text="check-in"))
+        await db.commit()
+    assert await tick_at(t0) == ["sent"]
+    assert await tick_at(t0 + timedelta(hours=4)) == []  # no follow-up
+    assert await tick_at(t0 + timedelta(hours=5)) == ["still waiting for an answer today"]
+    async with dbmod.session() as db:  # once they answer, the next one comes as usual
+        for checkin in (await db.execute(select(Checkin))).scalars():
+            checkin.answered_at = t0 + timedelta(hours=5, minutes=30)
+        await db.commit()
+    assert await tick_at(t0 + timedelta(hours=6)) == ["sent"]
+    assert sent == ["checkin", "checkin"]
+
+
+async def test_silence_yesterday_does_not_stop_todays_checkin(with_chat, fake_claude, monkeypatch):
+    fake_claude([text_message("hello")])
+    sent = []
+    tick_at = _scheduler_at(monkeypatch, sent)
+    t0 = await _at_local(10, 0)
+    async with dbmod.session() as db:
+        await dbmod.kv_set(db, "nightly_date", "2026-12-11")
+        db.add(Checkin(kind="checkin", sent_at=t0 - timedelta(hours=14)))
+        db.add(Reminder(kind="checkin", due_at=t0, text="check-in"))
+        await db.commit()
+    assert await tick_at(t0) == ["sent"]
+
+
+async def test_three_followups_become_one_only_once(with_chat):
+    async def followups(value=None):
+        async with dbmod.session() as db:
+            s = await dbmod.get_settings(db)
+            if value is not None:
+                s.followups = value
+                await db.commit()
+            return s.followups
+
+    await followups(3)  # as it was before, on a database that hasn't been changed yet
+    async with dbmod.session() as db:
+        await db.delete(await db.get(KeyValue, (1, "fewer_followups")))
+        await db.commit()
+    await dbmod.init_db()
+    assert await followups() == 1
+    await followups(3)  # they ask for three again: that stays
+    await dbmod.init_db()
+    assert await followups() == 3
+
+
+async def test_only_checkups_suggest_how_to_begin(with_chat):
+    """The messages he starts himself used to ask for a tiny first action every time."""
+    async with dbmod.session() as db:
+        settings = await dbmod.get_settings(db)
+    for kind, text in (("brief", ""), ("checkin", "check-in 1 of 1"), ("commitment", "NUDGE for commitment #1: call"), ("scrolling", "20")):
+        trigger = scheduler._trigger_text(Reminder(kind=kind, text=text), settings, [], None, "")
+        assert not any(word in trigger.lower() for word in ("tiny", "smallest", "first action", "first step", "small thing")), kind
+    prompt = engine.stable_system_prompt()
+    assert "When to suggest how to begin" in prompt and "small, concrete next action" not in prompt
 
 
 async def test_followup_cancelled_when_user_answers(with_chat, fake_claude, monkeypatch):
@@ -327,7 +387,7 @@ async def test_followup_cancelled_when_user_answers(with_chat, fake_claude, monk
     t0 = await _at_local(11, 0)
     async with dbmod.session() as db:
         await dbmod.kv_set(db, "nightly_date", "2026-12-11")
-        db.add(Reminder(kind="checkin", due_at=t0, text="check-in", follow_up=True))
+        db.add(Reminder(kind="reminder", due_at=t0, text="call the dentist", follow_up=True))
         await db.commit()
     clock = {"now": t0}
     monkeypatch.setattr(scheduler, "utcnow", lambda: clock["now"])
@@ -336,9 +396,9 @@ async def test_followup_cancelled_when_user_answers(with_chat, fake_claude, monk
     async with dbmod.session() as db:
         db.add(RecentMessage(role="user", text="fine thanks", created_at=t0 + timedelta(minutes=10)))
         await db.commit()
-    clock["now"] = t0 + timedelta(minutes=45)
+    clock["now"] = t0 + timedelta(minutes=180)
     assert await scheduler.tick(deliver, now=clock["now"]) == ["user already answered"]
-    assert sent == ["checkin"]
+    assert sent == ["reminder"]
 
 
 async def test_quiet_hours_move_reminders_and_drop_followups(with_chat, fake_claude, monkeypatch):
