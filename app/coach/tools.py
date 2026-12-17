@@ -575,11 +575,22 @@ async def create_calendar_block(ctx: ToolContext, args: dict) -> str:
     end = _when(ctx, args.get("end"), "end")
     if end <= start:
         raise ToolError("end must be after start.")
+    rule = words = ""
+    if args.get("repeat", "none") != "none":
+        try:
+            until = to_local(_when(ctx, args["until"], "until"), ctx.tz).date() if args.get("until") else None
+            rule, words = gcal.repeat_rule(
+                start, ctx.tz, args["repeat"], int(args.get("every") or 1), args.get("days"), bool(args.get("same_weekday")), until, args.get("times"),
+            )
+        except ValueError as exc:
+            raise ToolError(f"Nothing was added: {exc}.") from exc
+    elif int(args.get("every") or 1) > 1 or any(args.get(key) for key in ("days", "same_weekday", "until", "times")):
+        raise ToolError("Nothing was added: say how it repeats with repeat.")
     try:
-        link = await gcal.create_event(ctx.db, title, start, end, ctx.tz, args.get("description", ""))
+        link = await gcal.create_event(ctx.db, title, start, end, ctx.tz, args.get("description", ""), rule)
     except gcal.NotConnected:
         raise ToolError("Google Calendar is not connected. Offer the user the connect link (get_calendar_connect_link).")
-    return f"Added '{title}' to the calendar, {fmt_local(start, ctx.tz)} to {fmt_local(end, ctx.tz, with_date=False)}. {link or ''}".strip()
+    return f"Added '{title}' to the calendar, {fmt_local(start, ctx.tz)} to {fmt_local(end, ctx.tz, with_date=False)}{', ' + words if words else ''}. {link or ''}".strip()
 
 
 async def get_calendar_connect_link(ctx: ToolContext, args: dict) -> str:
@@ -797,8 +808,18 @@ TOOL_DEFINITIONS: list[dict] = [
     _tool("get_calendar_events", "Read the user's Google Calendar between two times.", {"start": WHEN, "end": WHEN}, ["start", "end"]),
     _tool(
         "create_calendar_block",
-        "Add a time block to the user's Google Calendar. Propose it in chat first; call only after the user says yes.",
-        {"title": S, "start": WHEN, "end": WHEN, "description": S, "user_confirmed": B},
+        "Add an appointment or time block to the user's Google Calendar, once or repeating. Propose it in chat first; call only after the user says yes. "
+        "For a repeating one, call this once: start and end are the first time it happens, on a day that fits the pattern. Examples: every other Tuesday: repeat=weekly, every=2. "
+        "Monday and Thursday: repeat=weekly, days=[MO, TH]. The last Friday of the month: repeat=monthly, same_weekday=true, start on a last Friday.",
+        {
+            "title": S, "start": WHEN, "end": WHEN, "description": S, "user_confirmed": B,
+            "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly", "monthly", "yearly"]},
+            "every": {"type": "integer", "description": "2 = every other day, week, month or year. Default 1."},
+            "days": {"type": "array", "items": {"type": "string", "enum": gcal.WEEKDAYS}, "description": "Only with weekly, for more than one day a week."},
+            "same_weekday": {"type": "boolean", "description": "Only with monthly: true repeats on the same weekday of the month as start (second Tuesday; a fifth one counts as the last), false on the same date."},
+            "until": {"type": "string", "description": "Last day it can happen, YYYY-MM-DD. Leave out until and times when it has no end."},
+            "times": {"type": "integer", "description": "How many times in total, instead of until."},
+        },
         ["title", "start", "end", "user_confirmed"],
     ),
     _tool("get_weather", "Weather forecast for the user's saved place: today, or up to 3 days.", {"days": I}),

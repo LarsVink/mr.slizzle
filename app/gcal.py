@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -21,7 +21,7 @@ from app import db as dbmod
 from app import tenant
 from app.config import config
 from app.models import CalendarAuth
-from app.timeutil import fmt_local, to_local, utcnow
+from app.timeutil import fmt_local, local_dt, to_local, to_utc, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -218,7 +218,73 @@ async def list_events(db: AsyncSession, start_utc: datetime, end_utc: datetime) 
     return await asyncio.to_thread(call)
 
 
-async def create_event(db: AsyncSession, title: str, start_utc: datetime, end_utc: datetime, tz: str, description: str = "") -> str:
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+DAY_WORDS = dict(zip(WEEKDAYS, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]))
+UNITS = {"daily": "day", "weekdays": "week", "weekly": "week", "monthly": "month", "yearly": "year"}
+MAX_TIMES = 730
+
+
+def repeat_rule(
+    start_utc: datetime, tz: str, repeat: str, every: int = 1, days: list[str] | None = None,
+    same_weekday: bool = False, until: date | None = None, times: int | None = None,
+) -> tuple[str, str]:
+    """The rule Google wants for a repeating event (RFC 5545), and the same in words. ValueError says what doesn't fit.
+
+    Google always counts the start itself as the first one, so it has to fall on a day of the rule.
+    """
+    if repeat not in UNITS:
+        raise ValueError(f"repeat must be one of {', '.join(UNITS)}")
+    if not 1 <= every <= 99:
+        raise ValueError("every must be 1 to 99")
+    if until and times:
+        raise ValueError("give either until or times, not both")
+    if days and repeat != "weekly":
+        raise ValueError("days only goes with repeat=weekly")
+    if same_weekday and repeat != "monthly":
+        raise ValueError("same_weekday only goes with repeat=monthly")
+    start = to_local(start_utc, tz)
+    today = WEEKDAYS[start.weekday()]
+    parts = [f"FREQ={'WEEKLY' if repeat == 'weekdays' else repeat.upper()}"]
+    if every > 1:
+        parts.append(f"INTERVAL={every}")
+    words = f"every {every} {UNITS[repeat]}s" if every > 1 else f"every {UNITS[repeat]}"
+
+    if repeat in ("weekly", "weekdays"):
+        wanted = WEEKDAYS[:5] if repeat == "weekdays" else [d for d in WEEKDAYS if d in (days or [today])]
+        if days and len(wanted) != len(set(days)):
+            raise ValueError(f"days must be from {', '.join(WEEKDAYS)}")
+        if today not in wanted:
+            raise ValueError(f"start is a {DAY_WORDS[today]}, which isn't one of the days. Set start (and end) to the first day it should happen")
+        parts.append("BYDAY=" + ",".join(wanted))
+        words += " on " + ("weekdays" if repeat == "weekdays" else " and ".join(DAY_WORDS[d] for d in wanted))
+    elif repeat == "monthly" and same_weekday:
+        nth = (start.day - 1) // 7 + 1
+        parts.append(f"BYDAY={-1 if nth == 5 else nth}{today}")  # not every month has a fifth one: then the last
+        words += f" on the {['first', 'second', 'third', 'fourth', 'last'][nth - 1]} {DAY_WORDS[today]}"
+    elif repeat == "monthly" and start.day > 28:
+        # On its own, the 31st would skip every shorter month. This takes the last day there.
+        parts.append(f"BYMONTHDAY={','.join(str(d) for d in range(28, start.day + 1))};BYSETPOS=-1")
+        words += f" on day {start.day}, or the last day of a shorter month"
+    elif repeat == "monthly":
+        parts.append(f"BYMONTHDAY={start.day}")
+        words += f" on day {start.day}"
+
+    if until:
+        if until < start.date():
+            raise ValueError("until is before the first one")
+        parts.append(f"UNTIL={to_utc(local_dt(until, time(23, 59, 59), tz), tz):%Y%m%dT%H%M%SZ}")
+        words += f", until {until:%a %Y-%m-%d}"
+    elif times is not None:
+        if not 2 <= times <= MAX_TIMES:
+            raise ValueError(f"times must be 2 to {MAX_TIMES}")
+        parts.append(f"COUNT={times}")
+        words += f", {times} times"
+    else:
+        words += ", with no end date"
+    return "RRULE:" + ";".join(parts), words
+
+
+async def create_event(db: AsyncSession, title: str, start_utc: datetime, end_utc: datetime, tz: str, description: str = "", rule: str = "") -> str:
     creds = await _credentials(db)
     body = {
         "summary": title,
@@ -227,6 +293,8 @@ async def create_event(db: AsyncSession, title: str, start_utc: datetime, end_ut
         "end": {"dateTime": to_local(end_utc, tz).isoformat(), "timeZone": tz},
         "reminders": {"useDefault": True},
     }
+    if rule:
+        body["recurrence"] = [rule]
 
     def call():
         return _service(creds).events().insert(calendarId="primary", body=body).execute()
@@ -255,7 +323,7 @@ def event_bounds_utc(event: dict) -> tuple[datetime | None, datetime | None]:
 def format_event(event: dict, tz: str) -> str:
     start, all_day = _parse_time(event.get("start", {}))
     end, _ = _parse_time(event.get("end", {}))
-    title = event.get("summary", "(no title)")
+    title = event.get("summary", "(no title)") + (" (repeats)" if event.get("recurringEventId") else "")
     if all_day and start:
         return f"- {start.strftime('%a %Y-%m-%d')} all day: {title}"
     return f"- {fmt_local(start, tz)} to {fmt_local(end, tz, with_date=False)}: {title}"

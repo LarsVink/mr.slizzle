@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app import db as dbmod
 from app import delivery, gcal, scheduler, screentime, tenant
 from app.coach import context
+from app.coach.tools import ToolContext, run_tool
 from app.config import config
 from app.models import CalendarAuth, RecentMessage, Reminder
 from app.timeutil import utcnow
@@ -255,3 +256,77 @@ async def test_a_shared_picture_is_seen_once_and_not_kept(phone, with_chat, fake
         assert JPEG not in str([m.text for m in (await db.execute(select(RecentMessage))).scalars()])
     for bad in ("####", base64.b64encode(b"<svg/>").decode()):
         await phone("POST", "/messages", {"text": "x", "client_id": "share-0003", "picture": bad}, status=422)
+
+
+# ---------------------------------------------------------------- repeating appointments
+
+
+@pytest.mark.parametrize("start, options, rule", [
+    ("2026-12-22T10:00", {"repeat": "weekly"}, "FREQ=WEEKLY;BYDAY=TU"),
+    ("2026-12-22T10:00", {"repeat": "weekly", "every": 2}, "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU"),
+    ("2026-12-21T10:00", {"repeat": "weekly", "days": ["TH", "MO"]}, "FREQ=WEEKLY;BYDAY=MO,TH"),
+    ("2026-12-21T10:00", {"repeat": "weekdays"}, "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"),
+    ("2026-12-21T10:00", {"repeat": "daily", "times": 10}, "FREQ=DAILY;COUNT=10"),
+    ("2026-12-15T10:00", {"repeat": "monthly"}, "FREQ=MONTHLY;BYMONTHDAY=15"),
+    ("2027-01-31T10:00", {"repeat": "monthly"}, "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1"),
+    ("2027-01-12T10:00", {"repeat": "monthly", "same_weekday": True}, "FREQ=MONTHLY;BYDAY=2TU"),
+    ("2027-01-29T10:00", {"repeat": "monthly", "same_weekday": True}, "FREQ=MONTHLY;BYDAY=-1FR"),
+    ("2027-03-03T10:00", {"repeat": "yearly"}, "FREQ=YEARLY"),
+    # the last day counts in full, in their own time zone, in winter and in summer
+    ("2026-12-22T10:00", {"repeat": "weekly", "until": "2027-01-26"}, "FREQ=WEEKLY;BYDAY=TU;UNTIL=20270126T225959Z"),
+    ("2026-12-22T10:00", {"repeat": "weekly", "until": "2027-06-29"}, "FREQ=WEEKLY;BYDAY=TU;UNTIL=20270629T215959Z"),
+    # just after midnight it is still the day before in UTC
+    ("2026-12-22T00:30", {"repeat": "weekly"}, "FREQ=WEEKLY;BYDAY=TU"),
+    ("2026-12-22T10:00", {"repeat": "none"}, None),
+    ("2026-12-22T10:00", {}, None),
+])
+async def test_repeating_appointments(with_chat, google, monkeypatch, start, options, rule):  # noqa: F811
+    text, err, body = await _add_event(monkeypatch, start, options)
+    assert not err and "Added 'Physio'" in text
+    assert body.get("recurrence") == (["RRULE:" + rule] if rule else None)
+    assert body["start"]["timeZone"] == "Europe/Berlin" and body["start"]["dateTime"].startswith(start)
+
+
+@pytest.mark.parametrize("options", [
+    {"repeat": "hourly"},
+    {"repeat": "weekly", "days": ["MO"]},  # the start is a Tuesday
+    {"repeat": "weekly", "days": ["TU", "XX"]},
+    {"repeat": "daily", "days": ["TU"]},
+    {"repeat": "weekly", "same_weekday": True},
+    {"repeat": "weekly", "until": "2026-12-01"},
+    {"repeat": "weekly", "until": "2027-12-01", "times": 5},
+    {"repeat": "weekly", "until": "soon"},
+    {"repeat": "weekly", "every": 100},
+    {"repeat": "weekly", "times": 100000},
+    {"every": 2},
+])
+async def test_a_pattern_that_makes_no_sense_adds_nothing(with_chat, google, monkeypatch, options):  # noqa: F811
+    text, err, body = await _add_event(monkeypatch, "2026-12-22T10:00", options)
+    assert err and body is None, text
+
+
+async def _add_event(monkeypatch, start, options):
+    sent = []
+
+    class Service:
+        def events(self): return self
+        def insert(self, calendarId, body):
+            sent.append(body)
+            return self
+        def execute(self): return {"htmlLink": "https://calendar.example/1"}
+
+    async def credentials(db): return None
+
+    monkeypatch.setattr(gcal, "_service", lambda creds: Service())
+    monkeypatch.setattr(gcal, "_credentials", credentials)
+    async with dbmod.session() as db:
+        ctx = ToolContext(db=db, settings=await dbmod.get_settings(db))
+        end = start[:11] + f"{int(start[11:13]) + 1:02d}" + start[13:]
+        text, err = await run_tool(ctx, "create_calendar_block", {"title": "Physio", "start": start, "end": end, "user_confirmed": True, **options})
+    return text, err, sent[0] if sent else None
+
+
+def test_a_repeating_event_is_marked():
+    event = {"summary": "Physio", "start": {"dateTime": "2026-12-22T10:00:00+01:00"}, "end": {"dateTime": "2026-12-22T11:00:00+01:00"}}
+    assert gcal.format_event(event, "Europe/Berlin").endswith(": Physio")
+    assert gcal.format_event(event | {"recurringEventId": "x"}, "Europe/Berlin").endswith(": Physio (repeats)")

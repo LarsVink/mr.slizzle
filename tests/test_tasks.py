@@ -233,7 +233,7 @@ async def test_places_need_the_new_app(phone):
     assert await _place(phone, "Gym") == place_id  # the same one, at a new spot
     assert (await phone("GET", "/places"))["places"][0]["ready"] is False
     assert (await phone("DELETE", f"/places/{place_id}"))["places"] == []
-    await phone("POST", f"/places/{place_id}/event", {"event": "arrived", "at": "2026-12-14T10:00:00Z"}, status=404)
+    await phone("POST", f"/places/{place_id}/event", {"event": "arrived", "at": utcnow().isoformat() + "Z"}, status=404)
 
 
 async def test_gym_is_checked_off_after_a_while_without_a_message(phone):

@@ -94,6 +94,8 @@ You can also just say things like "what do you know about me?", "forget that I s
 - **Habits:** a habit missed about twice is marked lapsed and brought up gently, spaced out (after 1, 3, 7, then every 14 days) until you restart, pause or retire it. Every gap is recorded, and the coach tells you when a gap was shorter than the last one.
 - **Memory:** your profile, what works, patterns and preferences live in notes the coach maintains. Raw chat messages are deleted after 48 hours, after a nightly summary of each day. Voice audio is never stored.
 
+- **Calendar:** it adds appointments after your yes, once or repeating (daily, weekdays, certain days of the week, every other week, monthly by date or weekday, yearly), with or without an end. Changing or removing them is done in Google Calendar.
+
 ## Costs (estimates, check current prices)
 
 - Railway: about $5 to $10 a month.

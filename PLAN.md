@@ -214,7 +214,7 @@ This is why nothing important is lost when a "conversation expires": there is no
 | `create_commitment`, `record_outcome` | The follow-through loop |
 | `set_reminder`, `list_reminders`, `cancel_reminder`, `snooze_reminder` | One-off and repeating nudges |
 | `get_calendar_events` | Reads your calendar for a date range |
-| `create_calendar_block` | Adds a time block. It proposes the block in chat and adds it when you say yes |
+| `create_calendar_block` | Adds an appointment or time block, once or repeating. It proposes it in chat and adds it when you say yes |
 | `search_memory` | Finds older summaries and notes |
 | `get_progress_stats` | Follow-through numbers and habit gap lengths for reviews |
 
